@@ -1,0 +1,32 @@
+# Copy to compose.yaml and adjust. README.md, "Setup", has the other parts:
+# the policy, Traefik's middleware and what the host needs.
+services:
+  tailscale-forwardauth:
+    # To take updates only through reviewed pull requests (Renovate), pin the
+    # digest too: ghcr.io/patrickh298/tailscale-forwardauth:0.1.0@sha256:...
+    image: ghcr.io/patrickh298/tailscale-forwardauth:0.1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # The capability's name in the policy, and the domain that completes the
+      # short host names there: "tv" is tv.example.com.
+      FORWARDAUTH_CAPABILITY: example.com/cap/services
+      FORWARDAUTH_DOMAIN: example.com
+    volumes:
+      # The directory, not the socket in it: tailscaled makes a new socket
+      # each time it starts.
+      - type: bind
+        source: /run/tailscale
+        target: /var/run/tailscale
+        read_only: true
+        bind:
+          create_host_path: false
+    # No published port. Only Traefik needs to reach it.
+    networks: [forwardauth]
+
+networks:
+  # Traefik joins this network too.
+  forwardauth:
+    internal: true

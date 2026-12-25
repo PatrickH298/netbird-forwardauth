@@ -1,0 +1,69 @@
+# The whole chain, for test.sh: a Headscale server, a Tailscale device that
+# runs Traefik and the image under test, and four devices that visit it.
+# Renovate proposes new releases of all three, so each is tested here before
+# it is used with the helper anywhere else.
+name: tailscale-forwardauth-e2e
+
+x-tailscale: &tailscale
+  image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+  entrypoint: ["tailscaled", "--state=mem:", "--socket=/var/run/tailscale/tailscaled.sock"]
+  environment:
+    TS_DEBUG_USE_DERP_HTTP: "true" # Headscale's relay has no certificate here
+  devices: ["/dev/net/tun"]
+  cap_add: [NET_ADMIN, NET_RAW]
+  depends_on:
+    headscale:
+      condition: service_healthy
+
+services:
+  headscale:
+    image: headscale/headscale:v0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
+    command: ["serve"]
+    # A directory, so that test.sh can replace the policy in it.
+    volumes:
+      - ./headscale:/etc/headscale:ro
+      - ${POLICY_DIR:?}:/policy:ro
+    tmpfs: ["/var/lib/headscale", "/var/run/headscale"]
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 2s
+      retries: 30
+
+  # The device that publishes the services, like the server at home.
+  server:
+    <<: *tailscale
+    volumes:
+      - tailscale-socket:/var/run/tailscale
+
+  traefik:
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    # In the server's network, so it sees each visitor's tailnet address.
+    network_mode: service:server
+    command:
+      - --entrypoints.web.address=:80
+      - --ping=true
+      - --ping.manualrouting=true
+      - --providers.file.filename=/etc/traefik/dynamic.yaml
+    volumes:
+      - ./traefik.yaml:/etc/traefik/dynamic.yaml:ro
+
+  forwardauth:
+    image: ${IMAGE:?}
+    # As compose.example.yaml runs it.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FORWARDAUTH_CAPABILITY: example.com/cap/services
+      FORWARDAUTH_DOMAIN: example.com
+      FORWARDAUTH_LOG_LEVEL: debug
+    volumes:
+      - tailscale-socket:/var/run/tailscale:ro
+
+  admin: *tailscale
+  user: *tailscale
+  guest: *tailscale
+  television: *tailscale
+
+volumes:
+  tailscale-socket:

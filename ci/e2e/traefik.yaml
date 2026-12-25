@@ -1,0 +1,12 @@
+http:
+  routers:
+    services:
+      rule: HostRegexp(`.+`)
+      entryPoints: [web]
+      middlewares: [tailscale]
+      service: ping@internal # answers "OK"
+  middlewares:
+    tailscale:
+      forwardAuth:
+        address: http://forwardauth:8080/auth
+        trustForwardHeader: false

@@ -1,0 +1,235 @@
+# Checks and tests the program, and builds, tests and publishes its image.
+#
+# The image is built on every pull request (never published) and published
+# from main: on every push, so also when a dependency update is merged,
+# weekly, and on demand. Its version is the one in version.go; a new version
+# gets a vX.Y.Z tag and a GitHub release (README.md, "Versions").
+#
+# Third-party code: only GitHub's own checkout and setup-go actions, pinned to
+# commits. Everything else that is fetched is pinned too, and kept current by
+# Renovate (renovate.json).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Mondays 08:11 UTC. Also checks the program against vulnerabilities
+    # published since the last change.
+    - cron: "11 8 * * 1"
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded pull request runs, but never a publish mid-push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/patrickh298/tailscale-forwardauth
+  # Publish only from main (push, schedule, or a manual run on main). Pull
+  # requests, forks' included, only build and test, and never log in.
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  # renovate: datasource=go depName=honnef.co/go/tools
+  STATICCHECK_VERSION: v0.8.2
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: v1.11.0
+  # renovate: datasource=docker depName=moby/buildkit
+  BUILDKIT_VERSION: v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+jobs:
+  lint:
+    # If main's ruleset requires Lint, Test and Image, rename them there too.
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lint tools (versions and hashes pinned in ci/requirements.txt)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet --require-hashes -r ci/requirements.txt
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+
+      - name: yamllint
+        run: yamllint --strict .
+
+      - name: shellcheck
+        run: shellcheck ci/e2e/*.sh
+
+      - name: actionlint
+        run: actionlint
+
+      - name: zizmor (GitHub Actions security)
+        run: zizmor --persona regular .github/workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # there are no modules to cache
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::Not gofmt-formatted:"; echo "$unformatted"; exit 1
+          fi
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: go vet
+        run: go vet ./...
+      - name: staticcheck
+        run: go run "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}" ./...
+      - name: govulncheck
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+      - name: Tests (race detector)
+        run: go test -race -count=1 -cover ./...
+
+  image:
+    name: Image
+    needs: [lint, test]
+    # Runs, and fails, when one of them failed: GitHub counts a skipped
+    # required check as passed.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # GHCR push; fork pull requests get a read-only token regardless
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      create_tag: ${{ steps.version.outputs.create_tag }}
+    steps:
+      - name: Lint and Test passed
+        env:
+          PASSED: ${{ needs.lint.result == 'success' && needs.test.result == 'success' }}
+        run: test "$PASSED" = true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history and tags, for the version checks
+
+      # On a pull request, fails if the code changed without a version bump;
+      # on main, refuses to overwrite a released version with different code.
+      - name: Check version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 ci/version.py check-pr "$BASE_SHA"
+          else
+            python3 ci/version.py check-release
+          fi
+
+      # The native image, in the runner's Docker, so it can be tested before
+      # anything is published.
+      - name: Build the test image (amd64)
+        run: docker build --tag tailscale-forwardauth:ci .
+
+      - name: Test the image with Headscale, Tailscale and Traefik
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ci/e2e/test.sh tailscale-forwardauth:ci "$VERSION"
+
+      # Version 1.2.3 is published as 1.2.3, 1.2 and latest.
+      #
+      # The same inputs give the same image, down to its digest: its dates and
+      # revision are those of the last commit that changed what goes into it.
+      # So a build that brings nothing new, such as most weekly ones, publishes
+      # nothing new, and whoever pins the digest gets no update to review.
+      # Provenance is off because it records when each build ran.
+      - name: Build both platforms, and publish from main
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          inputs=(Dockerfile .dockerignore go.mod go.sum '*.go' ':(exclude)*_test.go')
+          revision=$(git log -1 --format=%H -- "${inputs[@]}")
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$revision")
+          export SOURCE_DATE_EPOCH
+          description="Traefik ForwardAuth from a tailnet's own access rules"
+          args=(--platform "linux/amd64,linux/arm64" --provenance=false)
+          for tag in "$VERSION" "${VERSION%.*}" latest; do
+            args+=(--tag "$IMAGE:$tag")
+          done
+          for label in \
+            "title=tailscale-forwardauth" \
+            "description=$description" \
+            "version=$VERSION" \
+            "revision=$revision" \
+            "source=$SOURCE" \
+            "url=$SOURCE" \
+            "licenses=AGPL-3.0-only"; do
+            args+=(--label "org.opencontainers.image.$label")
+          done
+          # GHCR reads a multi-platform image's description, source and
+          # license from its index.
+          for key in "description=$description" "source=$SOURCE" "licenses=AGPL-3.0-only"; do
+            args+=(--annotation "index:org.opencontainers.image.$key")
+          done
+          # The runner's default builder cannot build for several platforms.
+          docker buildx create --name multi-platform --driver docker-container \
+            --driver-opt "image=moby/buildkit:$BUILDKIT_VERSION" --use
+          if [ "$PUBLISH" = true ]; then
+            echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+            args+=(--output "type=registry,rewrite-timestamp=true")
+          else
+            args+=(--output "type=oci,rewrite-timestamp=true,dest=$RUNNER_TEMP/image.tar")
+          fi
+          docker buildx build "${args[@]}" --metadata-file "$RUNNER_TEMP/build.json" .
+          echo "Digest: $(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$PUBLISH" = true ]; then
+            docker logout ghcr.io
+          fi
+
+  # Tags the commit and creates a GitHub release the first time a version is
+  # published. Later builds of the same version skip this.
+  release:
+    name: Release
+    needs: image
+    if: >-
+      needs.image.outputs.create_tag == 'true' &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the tag and release
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes
