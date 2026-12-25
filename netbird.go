@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -23,27 +22,26 @@ const (
 	// netbirdMaxAge is how long the last list counts while the server does
 	// not answer. Connected devices stay connected without it, too.
 	netbirdMaxAge = 24 * time.Hour
-	// groupRules names the rules of a device's groups in its CapMap, where
-	// Tailscale's devices have their capabilities.
-	groupRules = "groups"
 )
 
-type netbirdConfig struct {
-	url       string
-	tokenFile string
-	// groups holds what the members of each group may open, by the group's
-	// name, in the form of a Tailscale grant's value.
-	groups map[string]json.RawMessage
+// errUnknownDevice: no device in the network has the address.
+var errUnknownDevice = errors.New("not the address of a device in the network")
+
+type device struct {
+	name   string
+	owner  string // the user's ID, for the log; none for a server
+	groups []string
 }
 
-// netbird asks a NetBird server for all its devices every few seconds: unlike
-// tailscaled, NetBird's client on the host does not know their groups. So
-// visitors never wait for the server, nor lose access while it is down.
+// netbird asks a NetBird server for all its devices every few seconds: the
+// client on the host does not know their groups. So visitors never wait for
+// the server, nor lose access while it is down.
 type netbird struct {
-	cfg    netbirdConfig
-	client *http.Client
-	now    func() time.Time
-	log    *slog.Logger
+	url       string
+	tokenFile string
+	client    *http.Client
+	now       func() time.Time
+	log       *slog.Logger
 
 	mu      sync.Mutex
 	devices map[netip.Addr]*device // replaced as a whole, never changed
@@ -51,13 +49,14 @@ type netbird struct {
 	err     error // of the last attempt
 }
 
-func newNetbird(cfg netbirdConfig, log *slog.Logger) *netbird {
+func newNetbird(url, tokenFile string, log *slog.Logger) *netbird {
 	return &netbird{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 8 * time.Second},
-		now:    time.Now,
-		log:    log,
-		err:    errors.New("not asked yet"),
+		url:       url,
+		tokenFile: tokenFile,
+		client:    &http.Client{Timeout: 8 * time.Second},
+		now:       time.Now,
+		log:       log,
+		err:       errors.New("not asked yet"),
 	}
 }
 
@@ -100,11 +99,11 @@ func (n *netbird) refresh(ctx context.Context) {
 // ask returns the server's devices by their addresses.
 func (n *netbird) ask(ctx context.Context) (map[netip.Addr]*device, error) {
 	// Read each time, so that a new token needs no restart.
-	token, err := os.ReadFile(n.cfg.tokenFile)
+	token, err := os.ReadFile(n.tokenFile)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.cfg.url+"/api/peers", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.url+"/api/peers", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -134,14 +133,9 @@ func (n *netbird) ask(ctx context.Context) (map[netip.Addr]*device, error) {
 
 	devices := make(map[netip.Addr]*device, 2*len(peers))
 	for _, peer := range peers {
-		var d device
-		d.Node.Name = peer.Name
-		d.UserProfile.LoginName = peer.UserID
-		d.CapMap = map[string][]json.RawMessage{}
+		d := &device{name: peer.Name, owner: peer.UserID}
 		for _, group := range peer.Groups {
-			if rule, ok := n.cfg.groups[group.Name]; ok {
-				d.CapMap[groupRules] = append(d.CapMap[groupRules], rule)
-			}
+			d.groups = append(d.groups, group.Name)
 		}
 		for _, address := range []string{peer.IP, peer.IPv6} {
 			if address == "" {
@@ -154,15 +148,15 @@ func (n *netbird) ask(ctx context.Context) (map[netip.Addr]*device, error) {
 			if _, ok := devices[addr]; ok {
 				return nil, fmt.Errorf("NetBird gave %s to two devices", addr)
 			}
-			devices[addr] = &d
+			devices[addr] = d
 		}
 	}
 	return devices, nil
 }
 
 // whois returns the device that has the address, or errUnknownDevice.
-func (n *netbird) whois(ctx context.Context, addr netip.Addr) (*device, error) {
-	if err := n.ready(ctx); err != nil {
+func (n *netbird) whois(addr netip.Addr) (*device, error) {
+	if err := n.ready(); err != nil {
 		return nil, err
 	}
 	n.mu.Lock()
@@ -174,46 +168,11 @@ func (n *netbird) whois(ctx context.Context, addr netip.Addr) (*device, error) {
 }
 
 // ready returns an error unless there is a list of devices to go by.
-func (n *netbird) ready(context.Context) error {
+func (n *netbird) ready() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.asOf.IsZero() || n.now().Sub(n.asOf) > netbirdMaxAge {
 		return fmt.Errorf("no current list of devices from NetBird: %w", n.err)
 	}
 	return nil
-}
-
-// loadGroups reads the rules file: an object with a grant's value for each
-// group. A mistake in one is an error, so that the helper does not start with
-// it.
-func loadGroups(file string, r rules) (map[string]json.RawMessage, error) {
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	var groups map[string]json.RawMessage
-	if err := json.Unmarshal(content, &groups); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
-	}
-	if len(groups) == 0 {
-		return nil, fmt.Errorf("%s names no group", file)
-	}
-	for name := range groups {
-		if _, err := r.hosts(groups[name]); err != nil {
-			return nil, fmt.Errorf("%s: group %q: %w", file, name, err)
-		}
-	}
-	return groups, nil
-}
-
-// checkURL accepts a server's address without a path.
-func checkURL(value string) (string, error) {
-	u, err := url.Parse(value)
-	if err != nil {
-		return "", err
-	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.User != nil {
-		return "", fmt.Errorf("%q does not look like https://netbird.example.com", value)
-	}
-	return u.Scheme + "://" + u.Host, nil
 }

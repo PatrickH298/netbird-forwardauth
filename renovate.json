@@ -41,9 +41,9 @@
       "rangeStrategy": "bump"
     },
     {
-      "description": "What the image is tested with, in one pull request. Its Image check says whether the helper works with these releases, before Tailscale or Traefik is updated anywhere it runs",
+      "description": "What the image is tested with, in one pull request. Its Image check says whether the helper works with these releases, before NetBird or Traefik is updated anywhere it runs",
       "matchFileNames": ["ci/e2e/**"],
-      "groupName": "tested Headscale, Tailscale, NetBird and Traefik"
+      "groupName": "tested NetBird and Traefik"
     },
     {
       "description": "CI-only tooling in one pull request",
@@ -52,7 +52,7 @@
     },
     {
       "description": "This repository's own image in the Compose example, which names it by tag for readers to copy and pin themselves",
-      "matchPackageNames": ["ghcr.io/patrickh298/tailscale-forwardauth"],
+      "matchPackageNames": ["ghcr.io/patrickh298/netbird-forwardauth"],
       "enabled": false
     }
   ]

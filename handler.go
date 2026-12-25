@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,21 +12,12 @@ import (
 
 type handler struct {
 	rules   rules
-	whois   lookup
-	network network
+	devices *netbird
 	log     *slog.Logger
 }
 
-// network knows the devices and what each may open: tailscaled or netbird.
-type network interface {
-	// whois returns the device that has the address, or errUnknownDevice.
-	whois(context.Context, netip.Addr) (*device, error)
-	// ready returns an error unless whois can answer.
-	ready(context.Context) error
-}
-
-func newHandler(cfg config, n network, log *slog.Logger) http.Handler {
-	h := &handler{rules: cfg.rules, whois: newCache(cfg.cacheTTL, n.whois).whois, network: n, log: log}
+func newHandler(r rules, devices *netbird, log *slog.Logger) http.Handler {
+	h := &handler{rules: r, devices: devices, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", h.auth)
 	mux.HandleFunc("/healthz", h.health)
@@ -43,7 +33,7 @@ func (h *handler) auth(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		var host string
 		if host, err = requestedHost(r.Header); err == nil {
-			h.decide(w, r, log, client, host)
+			h.decide(w, log, client, host)
 			return
 		}
 	}
@@ -51,8 +41,8 @@ func (h *handler) auth(w http.ResponseWriter, r *http.Request) {
 	refuse(w, http.StatusBadRequest, "The access check got a request it could not read.")
 }
 
-func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logger, client netip.Addr, host string) {
-	device, err := h.whois(r.Context(), client)
+func (h *handler) decide(w http.ResponseWriter, log *slog.Logger, client netip.Addr, host string) {
+	device, err := h.devices.whois(client)
 	switch {
 	case errors.Is(err, errUnknownDevice):
 		log.Info("refused: " + err.Error())
@@ -64,24 +54,19 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logge
 		return
 	}
 
-	log = log.With("device", device.Node.Name, "owner", device.owner())
-	allowed, err := h.rules.allow(device.CapMap, host)
-	switch {
-	case err != nil:
-		log.Error("refused: could not read the policy's rules for this device", "error", err)
-		refuse(w, http.StatusInternalServerError, "The access rules for this device have a mistake in them.")
-	case !allowed:
-		log.Info("refused: no rule allows this device to open this host")
+	log = log.With("device", device.name, "owner", device.owner)
+	if !h.rules.allow(device.groups, host) {
+		log.Info("refused: no rule allows this device to open this host", "groups", device.groups)
 		refuse(w, http.StatusForbidden, "This device is not allowed to open this service.")
-	default:
-		log.Debug("allowed")
-		w.WriteHeader(http.StatusOK)
+		return
 	}
+	log.Debug("allowed")
+	w.WriteHeader(http.StatusOK)
 }
 
 // health is healthy while requests can be decided.
-func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	if err := h.network.ready(r.Context()); err != nil {
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
+	if err := h.devices.ready(); err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}

@@ -3,10 +3,10 @@ http:
     services:
       rule: HostRegexp(`.+`)
       entryPoints: [web]
-      middlewares: [tailscale]
+      middlewares: [netbird]
       service: ping@internal # answers "OK"
   middlewares:
-    tailscale:
+    netbird:
       forwardAuth:
         address: http://forwardauth:8080/auth
         trustForwardHeader: false

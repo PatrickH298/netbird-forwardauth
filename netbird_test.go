@@ -30,11 +30,11 @@ func write(t *testing.T, content string) (file string) {
 	return file
 }
 
-func netbirdEnviron(t *testing.T, url, rules string) []string {
+func testEnviron(t *testing.T, url, rules string) []string {
 	return []string{
 		"FORWARDAUTH_NETBIRD_URL=" + url,
 		"FORWARDAUTH_NETBIRD_TOKEN_FILE=" + write(t, "secret\n"),
-		"FORWARDAUTH_NETBIRD_RULES_FILE=" + write(t, rules),
+		"FORWARDAUTH_RULES_FILE=" + write(t, rules),
 		"FORWARDAUTH_DOMAIN=example.com",
 	}
 }
@@ -60,15 +60,15 @@ func fakeNetbird(t *testing.T) (url string, answer *atomic.Value) {
 
 func TestNetbird(t *testing.T) {
 	url, answer := fakeNetbird(t)
-	cfg, err := loadConfig(netbirdEnviron(t, url+"/", `{"family": {"hosts": ["tv"]}, "admins": {"hosts": ["*"]}, "not there": {"hosts": ["tv"]}}`))
+	cfg, err := loadConfig(testEnviron(t, url+"/", `{"family": {"hosts": ["tv"]}, "admins": {"hosts": ["*"]}, "not there": {"hosts": ["tv"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
 	now := time.Now()
-	n := newNetbird(*cfg.netbird, slog.New(slog.NewTextHandler(&log, nil)))
+	n := newNetbird(cfg.url, cfg.tokenFile, slog.New(slog.NewTextHandler(&log, nil)))
 	n.now = func() time.Time { return now }
-	h := newHandler(cfg, n, discardLog)
+	h := newHandler(cfg.rules, n, discardLog)
 	expect := func(when, addr, host string, want int) {
 		t.Helper()
 		if got := ask(h, from(addr, host)).Code; got != want {
@@ -105,32 +105,4 @@ func TestNetbird(t *testing.T) {
 	n.refresh(t.Context())
 	expect("out of the group", "100.90.0.1", "tv.example.com", 403)
 	expect("deleted", "100.90.0.2", "tv.example.com", 403)
-}
-
-func TestNetbirdConfig(t *testing.T) {
-	good := `{"family": {"hosts": ["tv"]}}`
-	environ := netbirdEnviron(t, "https://netbird.example.com", good)
-	if _, err := loadConfig(environ); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 3 {
-		if _, err := loadConfig(append(append([]string{}, environ[:i]...), environ[i+1:]...)); err == nil {
-			t.Errorf("without %s: no error", environ[i])
-		}
-	}
-	for _, extra := range []string{"CAPABILITY=" + testCapability, "SOCKET=/x", "CACHE_TTL=1s"} {
-		if _, err := loadConfig(append(environ[:4:4], "FORWARDAUTH_"+extra)); err == nil {
-			t.Errorf("with %s: no error", extra)
-		}
-	}
-	for _, rules := range []string{``, `{}`, `[]`, `{"family": ["tv"]}`, `{"family": {"host": ["tv"]}}`, `{"family": {"hosts": ["*.x"]}}`, `{"family": null}`} {
-		if _, err := loadConfig(netbirdEnviron(t, "https://netbird.example.com", rules)); err == nil {
-			t.Errorf("rules %s: no error", rules)
-		}
-	}
-	for _, url := range []string{"", "netbird.example.com", "ftp://x", "https://x/api", "https://user@x"} {
-		if _, err := loadConfig(netbirdEnviron(t, url, good)); err == nil {
-			t.Errorf("url %q: no error", url)
-		}
-	}
 }

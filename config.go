@@ -4,74 +4,49 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"strings"
-	"time"
 )
 
 const envPrefix = "FORWARDAUTH_"
 
 type config struct {
-	listen   string
-	socket   string
-	rules    rules
-	cacheTTL time.Duration
-	logLevel slog.Level
-	// netbird is nil when the devices come from Tailscale.
-	netbird *netbirdConfig
+	listen    string
+	url       string // the NetBird server
+	tokenFile string
+	domain    string
+	rules     rules
+	logLevel  slog.Level
 }
 
-// loadConfig reads the FORWARDAUTH_* variables. An unknown one is an error:
-// it is most likely a typo, and a setting silently left out could change who
-// gets in.
+// loadConfig reads the FORWARDAUTH_* variables, and the rules file. An unknown
+// variable is an error: it is most likely a typo, and a setting silently left
+// out could change who gets in.
 func loadConfig(environ []string) (config, error) {
-	cfg := config{
-		listen:   ":8080",
-		socket:   "/var/run/tailscale/tailscaled.sock",
-		cacheTTL: 5 * time.Second,
-	}
-	var netbird netbirdConfig
+	cfg := config{listen: ":8080"}
 	var rulesFile string
-	set := map[string]bool{}
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
 		setting, ours := strings.CutPrefix(name, envPrefix)
 		if !ours {
 			continue
 		}
-		set[setting] = true
 		var err error
 		switch setting {
 		case "LISTEN":
 			cfg.listen = value
 			_, _, err = net.SplitHostPort(value)
-		case "SOCKET":
-			cfg.socket = value
-			if !strings.HasPrefix(value, "/") {
-				err = fmt.Errorf("%q is not an absolute path", value)
-			}
-		case "CAPABILITY":
-			cfg.rules.capability = value
-			// Tailscale's own form: a domain name, a slash and a path.
-			domain, path, _ := strings.Cut(value, "/")
-			if !validHostname(domain) || !strings.Contains(domain, ".") || path == "" {
-				err = fmt.Errorf("%q does not look like example.com/cap/services", value)
-			}
+		case "NETBIRD_URL":
+			cfg.url, err = checkURL(value)
+		case "NETBIRD_TOKEN_FILE":
+			cfg.tokenFile = value
+		case "RULES_FILE":
+			rulesFile = value
 		case "DOMAIN":
-			cfg.rules.domain = normalizeHostname(value)
-			if value != "" && !validHostname(cfg.rules.domain) {
+			cfg.domain = normalizeHostname(value)
+			if value != "" && !validHostname(cfg.domain) {
 				err = fmt.Errorf("%q is not a domain name", value)
 			}
-		case "CACHE_TTL":
-			cfg.cacheTTL, err = time.ParseDuration(value)
-			if err == nil && cfg.cacheTTL < 0 {
-				err = fmt.Errorf("%q is negative", value)
-			}
-		case "NETBIRD_URL":
-			netbird.url, err = checkURL(value)
-		case "NETBIRD_TOKEN_FILE":
-			netbird.tokenFile = value
-		case "NETBIRD_RULES_FILE":
-			rulesFile = value
 		case "LOG_LEVEL":
 			err = cfg.logLevel.UnmarshalText([]byte(value))
 		default:
@@ -81,26 +56,30 @@ func loadConfig(environ []string) (config, error) {
 			return config{}, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	if set["NETBIRD_URL"] || set["NETBIRD_TOKEN_FILE"] || set["NETBIRD_RULES_FILE"] {
-		if netbird.url == "" || netbird.tokenFile == "" || rulesFile == "" {
-			return config{}, fmt.Errorf("NetBird needs all of %[1]sNETBIRD_URL, %[1]sNETBIRD_TOKEN_FILE and %[1]sNETBIRD_RULES_FILE", envPrefix)
+	for _, required := range []struct{ setting, value string }{
+		{"NETBIRD_URL", cfg.url},
+		{"NETBIRD_TOKEN_FILE", cfg.tokenFile},
+		{"RULES_FILE", rulesFile},
+	} {
+		if required.value == "" {
+			return config{}, fmt.Errorf("%s%s is not set", envPrefix, required.setting)
 		}
-		for _, name := range []string{"SOCKET", "CAPABILITY", "CACHE_TTL"} {
-			if set[name] {
-				return config{}, fmt.Errorf("%s%s is for Tailscale, and the settings for NetBird are there too", envPrefix, name)
-			}
-		}
-		cfg.rules.capability = groupRules
-		cfg.socket, cfg.cacheTTL = "", 0
-		var err error
-		if netbird.groups, err = loadGroups(rulesFile, cfg.rules); err != nil {
-			return config{}, fmt.Errorf("%sNETBIRD_RULES_FILE: %w", envPrefix, err)
-		}
-		cfg.netbird = &netbird
-		return cfg, nil
 	}
-	if cfg.rules.capability == "" {
-		return config{}, fmt.Errorf("%sCAPABILITY is not set: it names the capability that holds the rules, such as example.com/cap/services", envPrefix)
+	var err error
+	if cfg.rules, err = loadRules(rulesFile, cfg.domain); err != nil {
+		return config{}, fmt.Errorf("%sRULES_FILE: %w", envPrefix, err)
 	}
 	return cfg, nil
+}
+
+// checkURL accepts a server's address without a path.
+func checkURL(value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil {
+		return "", err
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.User != nil {
+		return "", fmt.Errorf("%q does not look like https://netbird.example.com", value)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }

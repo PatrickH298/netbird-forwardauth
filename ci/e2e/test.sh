@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the image in a real tailnet, behind a real Traefik (compose.yaml), and
-# visits services from devices that may and may not open them.
+# Runs the image in a real NetBird network, behind a real Traefik
+# (compose.yaml), and visits services from devices that may and may not open
+# them.
 #
 # Usage: test.sh IMAGE [VERSION], by default the version in version.go
 set -euo pipefail
@@ -8,17 +9,17 @@ set -euo pipefail
 export IMAGE="$1"
 cd "$(dirname "$0")"
 version="${2:-$(sed -nE 's/^const version = "(.*)"$/\1/p' ../../version.go)}"
-POLICY_DIR=$(mktemp -d)
-export POLICY_DIR
-chmod 0755 "$POLICY_DIR"
+FILES=$(mktemp -d)
+export FILES
+chmod 0755 "$FILES"
 failures=0
 
 cleanup() {
   if [ "$failures" -ne 0 ] || [ "${finished:-}" != yes ]; then
-    docker compose logs --no-color --tail 60 headscale server traefik forwardauth || true
+    docker compose logs --no-color --tail 60 netbird server traefik forwardauth || true
   fi
   docker compose down --volumes --timeout 1 >/dev/null 2>&1 || true
-  rm -rf "$POLICY_DIR"
+  rm -rf "$FILES"
 }
 trap cleanup EXIT
 
@@ -31,7 +32,13 @@ check() { # check LABEL WANT GOT
   fi
 }
 
-headscale() { docker compose exec -T headscale headscale "$@"; }
+docker_ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q "$1")"; }
+fetch() { curl --silent --noproxy '*' --max-time 10 "$@"; }
+api() { # api METHOD PATH [BODY]
+  fetch --show-error --fail-with-body -X "$1" -H "Authorization: Token $token" -H 'Content-Type: application/json' \
+    ${3:+--data "$3"} "http://$netbird/api$2"
+}
+peer() { api GET /peers | jq -c --arg name "$1" '.[] | select(.hostname == $name)'; }
 
 # visit DEVICE HOST [WGET_ARGS...]: the status Traefik answers with.
 visit() {
@@ -41,11 +48,10 @@ visit() {
   sed -nE 's#^ *HTTP/1\.1 ([0-9]{3}).*#\1#p' <<<"$out" | tail -1
 }
 
-# eventually WANT DEVICE HOST: like visit, until it is WANT or 15 s pass, as a
-# new device or a changed policy takes a moment to arrive, and the helper
-# remembers the old one for 5 s.
+# eventually WANT DEVICE HOST: like visit, until it is WANT or 25 s pass, as a
+# new device takes a moment to connect, and the helper asks every 10 s.
 eventually() {
-  local want="$1" got="" until=$((SECONDS + 15)); shift
+  local want="$1" got="" until=$((SECONDS + 25)); shift
   while [ "$SECONDS" -lt "$until" ]; do
     got=$(visit "$@")
     if [ "$got" = "$want" ]; then break; fi
@@ -54,36 +60,48 @@ eventually() {
   echo "$got"
 }
 
-set_policy() { # set_policy SED_EXPRESSION
-  sed -E "$1" policy.hujson > "$POLICY_DIR/policy.hujson"
-  chmod 0644 "$POLICY_DIR/policy.hujson"
+check "--version" "netbird-forwardauth $version" "$(docker run --rm "$IMAGE" --version)"
+
+echo "--- the network"
+docker compose up --detach --quiet-pull netbird 2>&1 | tail -1
+netbird=$(docker_ip netbird)
+for _ in $(seq 1 60); do fetch --fail -o /dev/null "http://$netbird/api/instance" && break; sleep 0.5; done
+admin=$(fetch -H 'Content-Type: application/json' "http://$netbird/api/setup" \
+  --data '{"email": "admin@example.com", "name": "Admin", "password": "for-this-test-only", "create_pat": true}')
+token=$(jq -er .personal_access_token <<<"$admin")
+
+# The helper's own token may only read (README.md, "Setup").
+reader=$(api POST /users '{"name": "forwardauth", "role": "auditor", "is_service_user": true, "auto_groups": []}' | jq -er .id)
+api POST "/users/$reader/tokens" '{"name": "forwardauth", "expires_in": 1}' | jq -er .plain_token > "$FILES/token"
+cat > "$FILES/rules.json" <<'JSON'
+{
+  "family": {"hosts": ["tv"]},
+  "readers": {"hosts": ["read"]},
+  "admins": {"hosts": ["*"]}
 }
+JSON
+chmod 0644 "$FILES"/*
 
-check "--version" "tailscale-forwardauth $version" "$(docker run --rm "$IMAGE" --version)"
-
-set_policy ''
-docker compose up --detach --quiet-pull 2>&1 | tail -3
-
-echo "--- joining the devices"
-join() { # join DEVICE KEY_ARGS...
-  local device="$1" key; shift
-  key=$(headscale preauthkeys create --output json "$@" | jq -r .key)
-  docker compose exec -T "$device" \
-    tailscale up --login-server http://headscale:8080 --auth-key "$key" --hostname "$device" --timeout 30s \
-    --accept-dns=false # keeps the container's own resolver, which Traefik needs
+# NetBird starts with a rule that lets every device reach every other, so only
+# the helper keeps them out here.
+group() { api POST /groups "{\"name\": \"$1\"}" | jq -er .id; }
+family=$(group family)
+readers=$(group readers)
+admins=$(group admins)
+key() { # key NAME [GROUP...]
+  local name="$1"; shift
+  api POST /setup-keys "$(jq -nc --arg name "$name" '{name: $name, type: "one-off", expires_in: 86400, usage_limit: 1, auto_groups: $ARGS.positional}' --args "$@")" |
+    jq -er .key
 }
-for user in admin user guest; do
-  headscale users create "$user" >/dev/null
-done
-user_id() { headscale users list --output json | jq -r --arg name "$1" '.[] | select(.name == $name) | .id'; }
-join server --tags tag:server &
-join television --tags tag:television &
-for user in admin user guest; do
-  join "$user" --user "$(user_id "$user")" &
-done
-for job in $(jobs -p); do wait "$job"; done
-server_ip=$(docker compose exec -T server tailscale ip -4)
-admin_ip=$(docker compose exec -T admin tailscale ip -4)
+KEY_SERVER=$(key server)
+KEY_ADMIN=$(key admin "$admins")
+KEY_USER=$(key user "$family" "$readers")
+KEY_GUEST=$(key guest)
+export KEY_SERVER KEY_ADMIN KEY_USER KEY_GUEST
+docker compose up --detach --quiet-pull 2>&1 | tail -1
+for _ in $(seq 1 60); do [ "$(api GET /peers | jq length)" = 4 ] && break; sleep 0.5; done
+server_ip=$(peer server | jq -er .ip)
+admin_ip=$(peer admin | jq -er .ip)
 
 echo "--- visits"
 check "admin opens tv"                    200 "$(eventually 200 admin tv.example.com)"
@@ -93,38 +111,38 @@ if [ "$failures" -ne 0 ]; then
 fi
 check "admin opens vault"                 200 "$(visit admin vault.example.com)"
 check "user opens tv"                     200 "$(eventually 200 user tv.example.com)"
-check "user opens read, by another rule"  200 "$(visit user read.example.com)"
+check "user opens read, by another group" 200 "$(visit user read.example.com)"
 check "user is refused vault"             403 "$(visit user vault.example.com)"
 check "user claims the admin's address"   403 "$(visit user vault.example.com --header "X-Forwarded-For: $admin_ip")"
 check "user claims to visit tv"           403 "$(visit user vault.example.com --header "X-Forwarded-Host: tv.example.com")"
-check "tagged television opens tv"        200 "$(eventually 200 television tv.example.com)"
-check "tagged television is refused vault" 403 "$(visit television vault.example.com)"
 check "guest is refused tv"               403 "$(eventually 403 guest tv.example.com)"
 
-# From outside the tailnet, by the server's address in the Docker network.
-tailnet_ip="$server_ip"
-server_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q server)")
-check "visit from outside the tailnet"    403 "$(visit admin tv.example.com)"
-server_ip="$tailnet_ip"
+# From outside the network, by the server's address in Docker's.
+netbird_ip="$server_ip"
+server_ip=$(docker_ip server)
+check "visit from outside the network"    403 "$(visit admin tv.example.com)"
+server_ip="$netbird_ip"
 
-echo "--- changes to the policy"
-set_policy '/group:users.*"tv"/d'
-docker compose kill --signal HUP headscale 2>/dev/null
+echo "--- over IPv6"
+forwardauth=$(docker_ip forwardauth)
+opens() { fetch -o /dev/null -w '%{http_code}' -H "X-Forwarded-For: $1" -H "X-Forwarded-Host: $2" "http://$forwardauth:8080/auth"; }
+user_ip6=$(peer user | jq -er .ipv6)
+check "user opens tv"                     200 "$(opens "$user_ip6" tv.example.com)"
+check "user is refused vault"             403 "$(opens "$user_ip6" vault.example.com)"
+
+echo "--- a change to a group"
+api PUT "/groups/$family" '{"name": "family", "peers": []}' >/dev/null
 check "user loses tv"                     403 "$(eventually 403 user tv.example.com)"
 check "user keeps read"                   200 "$(visit user read.example.com)"
-set_policy 's/(group:users.*)"hosts": \["tv"\]/\1"host": ["tv"]/'
-docker compose kill --signal HUP headscale 2>/dev/null
-check "a misspelled rule refuses"         500 "$(eventually 500 user read.example.com)"
-check "and only those it applies to"      200 "$(visit admin tv.example.com)"
 
 echo "--- the container"
 id=$(docker compose ps -q forwardauth)
 health() { docker inspect --format '{{.State.Health.Status}}' "$id"; }
-check "healthy while connected" healthy "$(health)"
-docker compose exec -T server tailscale down
-code=0
-docker compose exec -T forwardauth /tailscale-forwardauth healthcheck 2>/dev/null || code=$?
-check "health check fails while Tailscale is down" 1 "$code"
+docker compose stop --timeout 1 netbird 2>/dev/null
+sleep 11
+check "without the server, user keeps read" 200 "$(visit user read.example.com)"
+check "and is still refused tv"             403 "$(visit user tv.example.com)"
+check "and the helper is healthy"           healthy "$(health)"
 start=$(date +%s)
 docker compose stop --timeout 30 forwardauth 2>/dev/null
 check "stops on SIGTERM" 0 "$(docker inspect --format '{{.State.ExitCode}}' "$id")"

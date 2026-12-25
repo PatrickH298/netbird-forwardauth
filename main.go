@@ -1,7 +1,7 @@
-// Command tailscale-forwardauth answers Traefik's ForwardAuth requests from
-// a private network's own access rules: it asks the local tailscaled, or a
-// NetBird server, which device a request comes from and what the rules give
-// that device, and allows the request only if one names the requested host.
+// Command netbird-forwardauth answers Traefik's ForwardAuth requests by the
+// groups of a NetBird network: it asks the NetBird server which device a
+// request comes from and which groups that device is in, and allows the request
+// only if the rule of one of them names the requested host.
 //
 // Every doubt is a refusal. Only one path through the handler answers 200.
 package main
@@ -24,7 +24,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
-const usage = `usage: tailscale-forwardauth [healthcheck | --version]
+const usage = `usage: netbird-forwardauth [healthcheck | --version]
 
 Without an argument, serves ForwardAuth requests. Settings are the
 FORWARDAUTH_* environment variables described in README.md.
@@ -38,7 +38,7 @@ func run(args, environ []string, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) == 0, command == "healthcheck":
 	case command == "--version":
-		fmt.Fprintln(stdout, "tailscale-forwardauth", version)
+		fmt.Fprintln(stdout, "netbird-forwardauth", version)
 		return 0
 	default:
 		fmt.Fprint(stderr, usage)
@@ -47,7 +47,7 @@ func run(args, environ []string, stdout, stderr io.Writer) int {
 
 	cfg, err := loadConfig(environ)
 	if err != nil {
-		fmt.Fprintln(stderr, "tailscale-forwardauth:", err)
+		fmt.Fprintln(stderr, "netbird-forwardauth:", err)
 		return 2
 	}
 
@@ -75,16 +75,10 @@ func serve(ctx context.Context, cfg config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	var devices network = newTailscaled(cfg.socket)
-	from := []any{"capability", cfg.rules.capability, "socket", cfg.socket, "cache_ttl", cfg.cacheTTL}
-	if cfg.netbird != nil {
-		n := newNetbird(*cfg.netbird, log)
-		go n.run(ctx)
-		devices = n
-		from = []any{"netbird", cfg.netbird.url, "groups", len(cfg.netbird.groups)}
-	}
+	devices := newNetbird(cfg.url, cfg.tokenFile, log)
+	go devices.run(ctx)
 	srv := &http.Server{
-		Handler:           newHandler(cfg, devices, log),
+		Handler:           newHandler(cfg.rules, devices, log),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -92,7 +86,8 @@ func serve(ctx context.Context, cfg config, log *slog.Logger) error {
 		// never sends a request on one this side is just closing.
 		IdleTimeout: 2 * time.Minute,
 	}
-	log.With(from...).Info("serving", "version", version, "listen", listener.Addr().String(), "domain", cfg.rules.domain)
+	log.Info("serving", "version", version, "listen", listener.Addr().String(),
+		"netbird", cfg.url, "groups", len(cfg.rules), "domain", cfg.domain)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
