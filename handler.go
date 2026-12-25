@@ -11,13 +11,12 @@ import (
 )
 
 type handler struct {
-	rules   rules
 	devices *netbird
 	log     *slog.Logger
 }
 
-func newHandler(r rules, devices *netbird, log *slog.Logger) http.Handler {
-	h := &handler{rules: r, devices: devices, log: log}
+func newHandler(devices *netbird, log *slog.Logger) http.Handler {
+	h := &handler{devices: devices, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", h.auth)
 	mux.HandleFunc("/healthz", h.health)
@@ -55,7 +54,7 @@ func (h *handler) decide(w http.ResponseWriter, log *slog.Logger, client netip.A
 	}
 
 	log = log.With("device", device.name, "owner", device.owner)
-	if !h.rules.allow(device.groups, host) {
+	if !device.mayOpen(host) {
 		log.Info("refused: no rule allows this device to open this host", "groups", device.groups)
 		refuse(w, http.StatusForbidden, "This device is not allowed to open this service.")
 		return

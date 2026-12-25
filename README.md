@@ -1,15 +1,15 @@
 # netbird-forwardauth
 
 ForwardAuth provider for [NetBird](https://netbird.io): lets
-[Traefik](https://traefik.io) open each service only to the devices in the
-NetBird groups you choose.
+[Traefik](https://traefik.io) open each service only to the devices that your
+NetBird rules name it for.
 
 1. Someone opens `https://tv.example.com` on a device in your NetBird network.
 2. Before Traefik passes the request on, it asks this helper.
 3. The helper knows from the NetBird server whose address the request came from,
-   and which groups that device is in.
-4. If the rule of one of those groups names `tv.example.com`, the request goes
-   through. Otherwise the visitor gets a short refusal.
+   and which of NetBird's rules are for that device.
+4. If the description of one of those rules names `tv.example.com`, the request
+   goes through. Otherwise the visitor gets a short refusal.
 
 NetBird's own rules decide which devices reach which ports. They cannot tell
 apart the services behind one port, which is what this is for.
@@ -22,17 +22,16 @@ service's own sign-in.
 
 ## Rules
 
-A file beside the helper says what each group may open, by the group's name in
-NetBird:
+There is no list to keep beside the helper. Who may open what is part of
+NetBird's own access rules (**Access Control → Policies**): write the services
+in a policy's **description**, on a line that starts with `services:`.
 
-```json
-{
-	"family": { "hosts": ["tv", "read"] },
-	"admins": { "hosts": ["*"] }
-}
-```
+| Policy | Sources | Destinations | Port | Description |
+|--------|---------|--------------|------|-------------|
+| Family | `family` | `servers` | TCP 443 | `services: tv, read` |
+| Admins | `admins` | `servers` | all | `services: *` |
 
-`hosts` is a list of:
+The devices in the policy's sources may then open those services:
 
 | Entry | Allows |
 |-------|--------|
@@ -40,21 +39,37 @@ NetBird:
 | `wiki.example.org` | exactly that name |
 | `*` | every host |
 
-A device in several groups may open the hosts of all of them. A group that is
-not in the file opens nothing. The helper reads the file when it starts, and
-does not start with a mistake in it.
+Commas or spaces separate the entries. Other lines of the description are free
+text. A device that several policies cover may open the services of all of them.
 
-It asks the server for the list of devices every 10 seconds, so a change to a
-device's groups takes that long. While the server does not answer, the last list
-counts for up to a day. A helper that starts meanwhile has none, and refuses
-everyone until the server is back. Traefik asks only when a request starts: a
-stream or WebSocket that is already open goes on.
+A policy opens no service:
+
+- without such a line;
+- while it, or its rule, is off or set to drop;
+- with a mistake in its line, such as a name with a slash. The log says so;
+- with posture checks, because NetBird does not tell the helper which devices
+  pass them. The log says so.
+
+Only the sources count, also in a policy that works in both directions. The
+helper does not look at a policy's destinations or ports: which devices reach
+which ports stays NetBird's own work.
+
+Whoever can edit policies in NetBird decides who opens which service. Users with
+the role *User* can neither edit nor read them; the token of any service user
+can read them.
+
+It asks the server for the devices and policies every 10 seconds, so a change to
+them takes that long. While the server does not answer, the last answers count
+for up to a day. A helper that starts meanwhile has none, and refuses everyone
+until the server is back. Traefik asks only when a request starts: a stream or
+WebSocket that is already open goes on.
 
 ## Setup
 
 **1. NetBird:**
 
-- a rule that lets the groups reach port 443 of the host that runs Traefik;
+- policies that let the groups reach port 443 of the host that runs Traefik,
+  with the services in their descriptions, as above;
 - under **Team → Service Users**, a user with the role *Auditor*, which can only
   read, and an access token for it. Tokens last a year at most: write the new
   one to the same file in time, which needs no restart.
@@ -97,8 +112,7 @@ Environment variables. The helper does not start if one is wrong or unknown.
 |----------|---------|-|
 | `FORWARDAUTH_NETBIRD_URL` | none, required | the NetBird server, such as `https://netbird.example.com` |
 | `FORWARDAUTH_NETBIRD_TOKEN_FILE` | none, required | the file that holds the access token |
-| `FORWARDAUTH_RULES_FILE` | none, required | the file that says what each group may open |
-| `FORWARDAUTH_DOMAIN` | none | the domain that completes short names in `hosts` |
+| `FORWARDAUTH_DOMAIN` | none | the domain that completes short names in the policies |
 | `FORWARDAUTH_LISTEN` | `:8080` | the address to serve on |
 | `FORWARDAUTH_LOG_LEVEL` | `info` | `debug` also logs what it allows |
 
@@ -109,14 +123,14 @@ why.
 
 | Status | Meaning |
 |--------|---------|
-| `403` | no group of this device may open this host, or the address is not in the network |
+| `403` | no policy lets this device open this host, or the address is not in the network |
 | `400` | Traefik sent no single visitor address and host; check `trustForwardHeader` |
-| `503` | there is no list of devices that is less than a day old |
+| `503` | the last answers from NetBird are more than a day old, or there are none |
 
 If the helper itself is down, Traefik answers `500` for every service that
 uses it.
 
-`/healthz` answers `200` while there is a list that is less than a day old. The
+`/healthz` answers `200` while there are answers from NetBird less than a day old. The
 image's health check uses it.
 
 ## Access to it

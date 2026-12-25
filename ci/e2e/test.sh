@@ -73,27 +73,33 @@ token=$(jq -er .personal_access_token <<<"$admin")
 # The helper's own token may only read (README.md, "Setup").
 reader=$(api POST /users '{"name": "forwardauth", "role": "auditor", "is_service_user": true, "auto_groups": []}' | jq -er .id)
 api POST "/users/$reader/tokens" '{"name": "forwardauth", "expires_in": 1}' | jq -er .plain_token > "$FILES/token"
-cat > "$FILES/rules.json" <<'JSON'
-{
-  "family": {"hosts": ["tv"]},
-  "readers": {"hosts": ["read"]},
-  "admins": {"hosts": ["*"]}
-}
-JSON
 chmod 0644 "$FILES"/*
 
 # NetBird starts with a rule that lets every device reach every other, so only
 # the helper keeps them out here.
+default=$(api GET /policies | jq -er '.[0].id')
+all=$(api GET /groups | jq -er '.[] | select(.name == "All") | .id')
 group() { api POST /groups "{\"name\": \"$1\"}" | jq -er .id; }
 family=$(group family)
 readers=$(group readers)
 admins=$(group admins)
+servers=$(group servers)
+rule() { # rule NAME GROUP ENABLED DESCRIPTION: a policy as the dashboard writes it
+  jq -nc --arg name "$1" --arg group "$2" --argjson enabled "$3" --arg description "$4" --arg servers "$servers" \
+    '{name: $name, description: $description, enabled: $enabled, source_posture_checks: [],
+      rules: [{name: $name, enabled: $enabled, action: "accept", bidirectional: false, protocol: "tcp",
+               ports: ["80"], sources: [$group], destinations: [$servers]}]}'
+}
+family_rule=$(api POST /policies "$(rule family "$family" true $'For the family.\nservices: tv')" | jq -er .id)
+readers_rule=$(api POST /policies "$(rule readers "$readers" true 'services: read')" | jq -er .id)
+api POST /policies "$(rule admins "$admins" true 'services: *')" >/dev/null
+api POST /policies "$(rule everyone "$all" true 'services: speed')" >/dev/null
 key() { # key NAME [GROUP...]
   local name="$1"; shift
   api POST /setup-keys "$(jq -nc --arg name "$name" '{name: $name, type: "one-off", expires_in: 86400, usage_limit: 1, auto_groups: $ARGS.positional}' --args "$@")" |
     jq -er .key
 }
-KEY_SERVER=$(key server)
+KEY_SERVER=$(key server "$servers")
 KEY_ADMIN=$(key admin "$admins")
 KEY_USER=$(key user "$family" "$readers")
 KEY_GUEST=$(key guest)
@@ -115,7 +121,8 @@ check "user opens read, by another group" 200 "$(visit user read.example.com)"
 check "user is refused vault"             403 "$(visit user vault.example.com)"
 check "user claims the admin's address"   403 "$(visit user vault.example.com --header "X-Forwarded-For: $admin_ip")"
 check "user claims to visit tv"           403 "$(visit user vault.example.com --header "X-Forwarded-Host: tv.example.com")"
-check "guest is refused tv"               403 "$(eventually 403 guest tv.example.com)"
+check "guest opens speed, as everyone"    200 "$(eventually 200 guest speed.example.com)"
+check "guest is refused tv"               403 "$(visit guest tv.example.com)"
 
 # From outside the network, by the server's address in Docker's.
 netbird_ip="$server_ip"
@@ -134,6 +141,25 @@ echo "--- a change to a group"
 api PUT "/groups/$family" '{"name": "family", "peers": []}' >/dev/null
 check "user loses tv"                     403 "$(eventually 403 user tv.example.com)"
 check "user keeps read"                   200 "$(visit user read.example.com)"
+
+echo "--- a change to a rule"
+api PUT "/policies/$readers_rule" "$(rule readers "$readers" true 'services: read, music')" >/dev/null
+check "user gets music"                   200 "$(eventually 200 user music.example.com)"
+api PUT "/policies/$readers_rule" "$(rule readers "$readers" true 'services: read; music')" >/dev/null
+check "a mistake in it takes read away"   403 "$(eventually 403 user read.example.com)"
+api PUT "/policies/$readers_rule" "$(rule readers "$readers" false 'services: read')" >/dev/null
+api PUT "/policies/$family_rule" "$(rule family "$readers" true 'services: tv')" >/dev/null
+check "a rule for another group"          200 "$(eventually 200 user tv.example.com)"
+check "a rule that is off opens nothing"  403 "$(visit user read.example.com)"
+api PUT "/policies/$readers_rule" "$(rule readers "$readers" true 'services: read')" >/dev/null
+check "and back on"                       200 "$(eventually 200 user read.example.com)"
+api DELETE "/policies/$family_rule" >/dev/null
+check "a deleted rule opens nothing"      403 "$(eventually 403 user tv.example.com)"
+
+# With the network's own rules alone, as they are meant to be used.
+api DELETE "/policies/$default" >/dev/null
+sleep 3
+check "user still opens read"             200 "$(eventually 200 user read.example.com)"
 
 echo "--- the container"
 id=$(docker compose ps -q forwardauth)

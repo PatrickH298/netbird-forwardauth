@@ -1,10 +1,10 @@
 # Copy to compose.yaml and adjust. README.md, "Setup", has the other parts:
-# NetBird's rule and token, the rules file and Traefik's middleware.
+# NetBird's rules and token, and Traefik's middleware.
 services:
   netbird-forwardauth:
     # To take updates only through reviewed pull requests (Renovate), pin the
-    # digest too: ghcr.io/patrickh298/netbird-forwardauth:1.0.0@sha256:...
-    image: ghcr.io/patrickh298/netbird-forwardauth:1.0
+    # digest too: ghcr.io/patrickh298/netbird-forwardauth:2.0.0@sha256:...
+    image: ghcr.io/patrickh298/netbird-forwardauth:2.0
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -12,12 +12,11 @@ services:
     environment:
       FORWARDAUTH_NETBIRD_URL: https://netbird.example.com
       FORWARDAUTH_NETBIRD_TOKEN_FILE: /etc/forwardauth/token
-      FORWARDAUTH_RULES_FILE: /etc/forwardauth/rules.json
-      # Completes the short host names in the rules: "tv" is tv.example.com.
+      # Completes the short names in the rules: "tv" is tv.example.com.
       FORWARDAUTH_DOMAIN: example.com
     volumes:
-      # Holds rules.json and token. The directory, not the files in it, so that a new token arrives
-      # however it is written. Uid 65532 must be able to read both files.
+      # Holds the token. The directory, not the file, so that a new token arrives
+      # however it is written. Uid 65532 must be able to read the file.
       - type: bind
         source: ./forwardauth
         target: /etc/forwardauth

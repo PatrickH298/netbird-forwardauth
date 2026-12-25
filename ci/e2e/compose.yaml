@@ -49,7 +49,6 @@ services:
     environment:
       FORWARDAUTH_NETBIRD_URL: http://netbird
       FORWARDAUTH_NETBIRD_TOKEN_FILE: /files/token
-      FORWARDAUTH_RULES_FILE: /files/rules.json
       FORWARDAUTH_DOMAIN: example.com
       FORWARDAUTH_LOG_LEVEL: debug
     volumes:
