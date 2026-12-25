@@ -1,0 +1,59 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate proposes every update as a pull request, major ones included, and nothing merges itself: merging to main publishes the image. .github/CODEOWNERS asks Patrick to review each one, which is what puts it in GitHub's pull request inbox. Updates wait 3 days after their release; one whose source gives no release date is proposed at once rather than held back for good. Read by the Renovate app on GitHub.",
+  "extends": ["config:best-practices"],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "internalChecksFilter": "strict",
+  "rebaseWhen": "behind-base-branch",
+  "automerge": false,
+  "postUpdateOptions": ["gomodTidy"],
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": ["/^ci/requirements\\.txt$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions annotated with a '# renovate:' comment in the workflow: the Go tools it runs with go run, and BuildKit",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*[A-Za-z0-9_]+:\\s*(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The Go toolchain moves as one: the go line of go.mod, which CI's setup-go reads, and the golang image the Dockerfile builds with",
+      "matchDepNames": ["go", "golang"],
+      "groupName": "Go toolchain"
+    },
+    {
+      "description": "Raise the go line itself: Renovate reads it as a minimum that any later Go 1 satisfies, and by default leaves it alone",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "What the image is tested with, in one pull request. Its Image check says whether the helper works with these releases, before Tailscale or Traefik is updated anywhere it runs",
+      "matchFileNames": ["ci/e2e/**"],
+      "groupName": "tested Headscale, Tailscale and Traefik"
+    },
+    {
+      "description": "CI-only tooling in one pull request",
+      "matchFileNames": [".github/workflows/**", "ci/requirements.*"],
+      "groupName": "CI tooling"
+    },
+    {
+      "description": "This repository's own image in the Compose example, which names it by tag for readers to copy and pin themselves",
+      "matchPackageNames": ["ghcr.io/patrickh298/tailscale-forwardauth"],
+      "enabled": false
+    }
+  ]
+}

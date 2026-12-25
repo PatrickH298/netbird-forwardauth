@@ -1,0 +1,6 @@
+# Only the program's source: nothing else can change the image.
+*
+!go.mod
+!go.sum
+!*.go
+*_test.go

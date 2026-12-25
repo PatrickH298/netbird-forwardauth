@@ -1,0 +1,19 @@
+// "admins" may open everything, "users" what two rules give them, and the
+// television one service. "guest@" may reach the server but open nothing.
+{
+	"groups": {
+		"group:admins": ["admin@"],
+		"group:users":  ["user@"],
+	},
+	"tagOwners": {
+		"tag:server":     ["admin@"],
+		"tag:television": ["admin@"],
+	},
+	"grants": [
+		{ "src": ["*"], "dst": ["tag:server"], "ip": ["tcp:80"] },
+		{ "src": ["group:admins"], "dst": ["tag:server"], "app": { "example.com/cap/services": [{ "hosts": ["*"] }] } },
+		{ "src": ["group:users"], "dst": ["tag:server"], "app": { "example.com/cap/services": [{ "hosts": ["tv"] }] } },
+		{ "src": ["group:users"], "dst": ["tag:server"], "app": { "example.com/cap/services": [{ "hosts": ["read"] }] } },
+		{ "src": ["tag:television"], "dst": ["tag:server"], "app": { "example.com/cap/services": [{ "hosts": ["tv"] }] } },
+	],
+}
