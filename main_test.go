@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -14,21 +13,15 @@ import (
 	"time"
 )
 
-const testRules = `{"family": {"hosts": ["tv", "Read.Example.com.", "wiki.example.org"]}, "admins": {"hosts": ["*"]}}`
-
 var discardLog = slog.New(slog.DiscardHandler)
 
-// testHandler answers for the devices of testPeers by testRules.
+// testHandler answers for the devices of testPeers by testPolicies.
 func testHandler(t *testing.T, log io.Writer) http.Handler {
 	t.Helper()
 	url, _ := fakeNetbird(t)
-	cfg, err := loadConfig(testEnviron(t, url, testRules))
-	if err != nil {
-		t.Fatal(err)
-	}
-	devices := newNetbird(cfg.url, cfg.tokenFile, discardLog)
+	devices := newNetbird(url, write(t, "secret\n"), "example.com", discardLog)
 	devices.refresh(t.Context())
-	return newHandler(cfg.rules, devices, slog.New(slog.NewTextHandler(log, nil)))
+	return newHandler(devices, slog.New(slog.NewTextHandler(log, nil)))
 }
 
 func ask(h http.Handler, header http.Header) *httptest.ResponseRecorder {
@@ -61,7 +54,14 @@ func TestAuth(t *testing.T) {
 		{"short name in another domain", from("100.90.0.1", "tv.example.org"), 403},
 		{"host below an allowed one", from("100.90.0.1", "x.tv.example.com"), 403},
 		{"allowed name as the host itself", from("100.90.0.1", "tv"), 403},
-		{"in no group with a rule", from("100.90.0.3", "tv.example.com"), 403},
+		{"rule for one device", from("100.90.0.5", "tv.example.com"), 200},
+		{"host not in the rule for one device", from("100.90.0.5", "read.example.com"), 403},
+		{"only a destination of the rule", from("100.90.0.3", "tv.example.com"), 403},
+		{"policy off", from("100.90.0.1", "off.example.com"), 403},
+		{"policy that drops", from("100.90.0.1", "drop.example.com"), 403},
+		{"policy with posture checks", from("100.90.0.1", "posture.example.com"), 403},
+		{"policy with a mistake", from("100.90.0.1", "mistake.example.com"), 403},
+		{"source that is no device", from("100.90.0.1", "subnet.example.com"), 403},
 		{"in no group", from("100.90.0.4", "tv.example.com"), 403},
 		{"address outside the network", from("192.0.2.1", "tv.example.com"), 403},
 
@@ -107,31 +107,32 @@ func TestLogNamesTheRefused(t *testing.T) {
 	}
 }
 
-func TestHosts(t *testing.T) {
+func TestServices(t *testing.T) {
 	tests := []struct {
-		rule   string
-		domain string
-		want   string // joined with spaces, or "" for an error
+		description string
+		domain      string
+		want        string // joined with spaces
+		wrong       bool
 	}{
-		{`{"hosts": ["tv", "a.b"]}`, "example.com", "tv.example.com a.b"},
-		{`{"hosts": ["*"]}`, "", "*"},
-		{`{"hosts": ["tv"]}`, "", ""},
-		{`{"hosts": ["*.example.com"]}`, "example.com", ""},
-		{`{"hosts": ["https://tv.example.com"]}`, "example.com", ""},
-		{`{"hosts": ["tv:443"]}`, "example.com", ""},
-		{`{"hosts": [""]}`, "example.com", ""},
-		{`{"hosts": ["tv", 1]}`, "example.com", ""},
-		{`{"hosts": "tv"}`, "example.com", ""},
-		{`{"hosts": null}`, "example.com", ""},
-		{`{"hosts": ["tv"], "paths": ["/public"]}`, "example.com", ""},
-		{`{}`, "example.com", ""},
-		{`null`, "example.com", ""},
-		{`"tv"`, "example.com", ""},
+		{"services: tv, a.b", "example.com", "tv.example.com a.b", false},
+		{"services:tv read,,wiki", "example.com", "tv.example.com read.example.com wiki.example.com", false},
+		{"For the family.\r\n  Services: TV\r\nservices: read\nAsk before changing it.", "example.com", "tv.example.com read.example.com", false},
+		{"services: *", "", "*", false},
+		{"", "example.com", "", false},
+		{"opens some services", "example.com", "", false},
+		{"services: tv", "", "", true},
+		{"services:", "example.com", "", true},
+		{"services: ,", "example.com", "", true},
+		{"services: *.example.com", "example.com", "", true},
+		{"services: https://tv.example.com", "example.com", "", true},
+		{"services: tv:443", "example.com", "", true},
+		{"services: read\nservices: tv;music", "example.com", "", true},
+		{"For the family. services: tv", "example.com", "", true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.rule, func(t *testing.T) {
-			got, err := hosts(json.RawMessage(tt.rule), tt.domain)
-			if got := strings.Join(got, " "); got != tt.want || (err != nil) != (tt.want == "") {
+		t.Run(tt.description, func(t *testing.T) {
+			got, err := services(tt.description, tt.domain)
+			if got := strings.Join(got, " "); got != tt.want || (err != nil) != tt.wrong {
 				t.Errorf("got %q, error %v; want %q", got, err, tt.want)
 			}
 		})
@@ -140,33 +141,28 @@ func TestHosts(t *testing.T) {
 
 func TestLoadConfig(t *testing.T) {
 	const url = "https://netbird.example.com"
-	environ := testEnviron(t, url+"/", testRules)
+	environ := testEnviron(t, url+"/")
 	cfg, err := loadConfig(append(environ[:len(environ):len(environ)], "PATH=/bin", "FORWARDAUTH_LOG_LEVEL=debug"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.listen != ":8080" || cfg.url != url || cfg.domain != "example.com" || cfg.logLevel != slog.LevelDebug || len(cfg.rules) != 2 {
+	if cfg.listen != ":8080" || cfg.url != url || cfg.domain != "example.com" || cfg.logLevel != slog.LevelDebug {
 		t.Errorf("got %+v", cfg)
 	}
 
-	// All but the domain is required, and it is too when a rule has a short name.
-	for i := range environ {
+	// All but the domain is required.
+	for i := range environ[:2] {
 		if _, err := loadConfig(append(environ[:i:i], environ[i+1:]...)); err == nil {
 			t.Errorf("without %s: no error", environ[i])
 		}
 	}
-	for _, wrong := range []string{"DOMAN=example.com", "DOMAIN=*.example.com", "LISTEN=8080", "LOG_LEVEL=loud", "RULES_FILE=/nowhere"} {
+	for _, wrong := range []string{"DOMAN=example.com", "DOMAIN=*.example.com", "LISTEN=8080", "LOG_LEVEL=loud", "RULES_FILE=/rules.json"} {
 		if _, err := loadConfig(append(environ[:len(environ):len(environ)], "FORWARDAUTH_"+wrong)); err == nil {
 			t.Errorf("with %s: no error", wrong)
 		}
 	}
-	for _, rules := range []string{``, `{}`, `[]`, `{"family": ["tv"]}`, `{"family": {"host": ["tv"]}}`, `{"family": {"hosts": ["*.x"]}}`, `{"family": null}`} {
-		if _, err := loadConfig(testEnviron(t, url, rules)); err == nil {
-			t.Errorf("rules %s: no error", rules)
-		}
-	}
 	for _, url := range []string{"", "netbird.example.com", "ftp://x", "https://x/api", "https://user@x"} {
-		if _, err := loadConfig(testEnviron(t, url, testRules)); err == nil {
+		if _, err := loadConfig(testEnviron(t, url)); err == nil {
 			t.Errorf("url %q: no error", url)
 		}
 	}
@@ -181,8 +177,8 @@ func TestServe(t *testing.T) {
 	}
 	listen := listener.Addr().String()
 	listener.Close()
-	url, answer := fakeNetbird(t)
-	environ := append(testEnviron(t, url, testRules), "FORWARDAUTH_LISTEN="+listen)
+	url, answers := fakeNetbird(t)
+	environ := append(testEnviron(t, url), "FORWARDAUTH_LISTEN="+listen)
 	healthcheck := func() int { return run([]string{"healthcheck"}, environ, io.Discard, io.Discard) }
 
 	if got := healthcheck(); got != 1 {
@@ -213,7 +209,7 @@ func TestServe(t *testing.T) {
 	}
 	stop()
 
-	answer.Store("down")
+	answers.Store("/api/policies", "down")
 	stop = start()
 	defer stop()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {

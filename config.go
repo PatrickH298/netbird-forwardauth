@@ -15,16 +15,14 @@ type config struct {
 	url       string // the NetBird server
 	tokenFile string
 	domain    string
-	rules     rules
 	logLevel  slog.Level
 }
 
-// loadConfig reads the FORWARDAUTH_* variables, and the rules file. An unknown
-// variable is an error: it is most likely a typo, and a setting silently left
-// out could change who gets in.
+// loadConfig reads the FORWARDAUTH_* variables. An unknown variable is an error:
+// it is most likely a typo, and a setting silently left out could change who
+// gets in.
 func loadConfig(environ []string) (config, error) {
 	cfg := config{listen: ":8080"}
-	var rulesFile string
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
 		setting, ours := strings.CutPrefix(name, envPrefix)
@@ -40,8 +38,6 @@ func loadConfig(environ []string) (config, error) {
 			cfg.url, err = checkURL(value)
 		case "NETBIRD_TOKEN_FILE":
 			cfg.tokenFile = value
-		case "RULES_FILE":
-			rulesFile = value
 		case "DOMAIN":
 			cfg.domain = normalizeHostname(value)
 			if value != "" && !validHostname(cfg.domain) {
@@ -59,15 +55,10 @@ func loadConfig(environ []string) (config, error) {
 	for _, required := range []struct{ setting, value string }{
 		{"NETBIRD_URL", cfg.url},
 		{"NETBIRD_TOKEN_FILE", cfg.tokenFile},
-		{"RULES_FILE", rulesFile},
 	} {
 		if required.value == "" {
 			return config{}, fmt.Errorf("%s%s is not set", envPrefix, required.setting)
 		}
-	}
-	var err error
-	if cfg.rules, err = loadRules(rulesFile, cfg.domain); err != nil {
-		return config{}, fmt.Errorf("%sRULES_FILE: %w", envPrefix, err)
 	}
 	return cfg, nil
 }

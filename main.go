@@ -1,7 +1,7 @@
 // Command netbird-forwardauth answers Traefik's ForwardAuth requests by the
-// groups of a NetBird network: it asks the NetBird server which device a
-// request comes from and which groups that device is in, and allows the request
-// only if the rule of one of them names the requested host.
+// rules of a NetBird network: it asks the NetBird server which device a request
+// comes from and which rules that device is a source of, and allows the request
+// only if the description of one of them names the requested host.
 //
 // Every doubt is a refusal. Only one path through the handler answers 200.
 package main
@@ -75,10 +75,10 @@ func serve(ctx context.Context, cfg config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	devices := newNetbird(cfg.url, cfg.tokenFile, log)
+	devices := newNetbird(cfg.url, cfg.tokenFile, cfg.domain, log)
 	go devices.run(ctx)
 	srv := &http.Server{
-		Handler:           newHandler(cfg.rules, devices, log),
+		Handler:           newHandler(devices, log),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -87,7 +87,7 @@ func serve(ctx context.Context, cfg config, log *slog.Logger) error {
 		IdleTimeout: 2 * time.Minute,
 	}
 	log.Info("serving", "version", version, "listen", listener.Addr().String(),
-		"netbird", cfg.url, "groups", len(cfg.rules), "domain", cfg.domain)
+		"netbird", cfg.url, "domain", cfg.domain)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()

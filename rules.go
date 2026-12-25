@@ -1,85 +1,121 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 )
 
-// rules holds the hosts that the members of each group may open, by the
-// group's name: full names, or anyHost.
-type rules map[string][]string
-
-// anyHost, as an entry of its own, allows every host.
-const anyHost = "*"
-
-// allow reports whether the rule of any of the groups names host, which must
-// be normalized.
-func (r rules) allow(groups []string, host string) bool {
-	return slices.ContainsFunc(groups, func(group string) bool {
-		return slices.Contains(r[group], anyHost) || slices.Contains(r[group], host)
-	})
+// policy is one of NetBird's own rules, as its API gives it: the dashboard's
+// "access control policy".
+type policy struct {
+	Name          string
+	Description   string
+	Enabled       bool
+	PostureChecks []string `json:"source_posture_checks"`
+	Rules         []struct {
+		Enabled bool
+		Action  string
+		Sources []struct{ ID string }
+		// A rule can name one device in place of groups.
+		SourceResource *struct{ ID, Type string }
+	}
 }
 
-// loadRules reads the rules file. A mistake in it is an error, so that the
-// helper does not start with it: a misspelled rule must show.
-func loadRules(file, domain string) (rules, error) {
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
+// grant is what one policy opens, and to whom.
+type grant struct {
+	policy  string
+	hosts   []string // full names, or anyHost
+	groups  []string // IDs
+	devices []string // IDs
+}
+
+const (
+	// servicesKey starts the line of a policy's description that says which
+	// hosts its sources may open.
+	servicesKey = "services:"
+	// anyHost, as an entry of its own, allows every host.
+	anyHost = "*"
+)
+
+// grant returns what the policy opens. Its hosts are empty if it opens
+// nothing; the error then says why, if it looks as if it was meant to.
+func (p policy) grant(domain string) (grant, error) {
+	g := grant{policy: p.Name}
+	hosts, err := services(p.Description, domain)
+	if err != nil || len(hosts) == 0 || !p.Enabled {
+		return g, err
 	}
-	var groups map[string]json.RawMessage
-	if err := json.Unmarshal(content, &groups); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+	if len(p.PostureChecks) > 0 {
+		// The API does not say which devices pass them.
+		return g, errors.New("it has posture checks, which this helper cannot check")
 	}
-	if len(groups) == 0 {
-		return nil, fmt.Errorf("%s names no group", file)
-	}
-	r := rules{}
-	for name, value := range groups {
-		if r[name], err = hosts(value, domain); err != nil {
-			return nil, fmt.Errorf("%s: group %q: %w", file, name, err)
+	for _, rule := range p.Rules {
+		if !rule.Enabled || rule.Action != "accept" {
+			continue
+		}
+		for _, group := range rule.Sources {
+			g.groups = append(g.groups, group.ID)
+		}
+		if source := rule.SourceResource; source != nil && source.Type == "peer" {
+			g.devices = append(g.devices, source.ID)
 		}
 	}
-	return r, nil
+	g.hosts = hosts
+	return g, nil
 }
 
-// hosts returns a rule's hosts as full names, and "*" as it is. domain
-// completes the short ones: "tv" is tv.<domain>.
-func hosts(value json.RawMessage, domain string) ([]string, error) {
-	var rule struct {
-		Hosts []string `json:"hosts"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(value))
-	// A field this version does not know may be meant to narrow the rule.
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&rule); err != nil {
-		return nil, err
-	}
-	if rule.Hosts == nil {
-		return nil, errors.New(`"hosts" is missing`)
-	}
-	hosts := make([]string, 0, len(rule.Hosts))
-	for _, entry := range rule.Hosts {
-		host := normalizeHostname(entry)
-		switch {
-		case entry == anyHost:
-			host = anyHost
-		case !validHostname(host):
-			return nil, fmt.Errorf("%q is not a host name", entry)
-		case !strings.Contains(host, "."):
-			if domain == "" {
-				return nil, fmt.Errorf("%q is a short name, and %sDOMAIN is not set", entry, envPrefix)
+// covers reports whether the grant is for the device with this ID, in the
+// groups with these IDs.
+func (g grant) covers(device string, groups []string) bool {
+	return slices.Contains(g.devices, device) ||
+		slices.ContainsFunc(groups, func(group string) bool { return slices.Contains(g.groups, group) })
+}
+
+// services returns the hosts that the description's "services:" lines name,
+// as full names, and "*" as it is. domain completes the short ones: "tv" is
+// tv.<domain>. The other lines are free text. One mistake voids the whole
+// description: a service left out would be harder to notice.
+func services(description, domain string) ([]string, error) {
+	var hosts []string
+	for line := range strings.Lines(description) {
+		line = strings.ToLower(strings.TrimSpace(line))
+		list, ok := strings.CutPrefix(line, servicesKey)
+		if !ok {
+			if strings.Contains(line, servicesKey) {
+				return nil, fmt.Errorf("%q must start its line", servicesKey)
 			}
-			host += "." + domain
+			continue
 		}
-		hosts = append(hosts, host)
+		entries := strings.FieldsFunc(list, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+		if len(entries) == 0 {
+			return nil, fmt.Errorf("%q names no service", servicesKey)
+		}
+		for _, entry := range entries {
+			host, err := fullHost(entry, domain)
+			if err != nil {
+				return nil, err
+			}
+			hosts = append(hosts, host)
+		}
 	}
 	return hosts, nil
+}
+
+func fullHost(entry, domain string) (string, error) {
+	host := normalizeHostname(entry)
+	switch {
+	case entry == anyHost:
+		return anyHost, nil
+	case !validHostname(host):
+		return "", fmt.Errorf("%q is not a host name", entry)
+	case strings.Contains(host, "."):
+		return host, nil
+	case domain == "":
+		return "", fmt.Errorf("%q is a short name, and %sDOMAIN is not set", entry, envPrefix)
+	}
+	return host + "." + domain, nil
 }
 
 // normalizeHostname gives a name the one form that names are compared in.
