@@ -175,6 +175,3 @@ docker build -t tailscale-forwardauth:dev . && ci/e2e/test.sh tailscale-forwarda
 
 The second runs the image in a small real tailnet, with Headscale, Traefik and
 four devices, and takes under a minute. It needs Docker and `/dev/net/tun`.
-
-[`.github/rulesets/main.json`](.github/rulesets/main.json) protects `main`:
-import it under **Settings → Rules → Rulesets**.

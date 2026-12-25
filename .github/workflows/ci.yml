@@ -43,8 +43,7 @@ env:
 
 jobs:
   lint:
-    # Lint, Test and Image are the required status checks in
-    # .github/rulesets/main.json; rename them there too.
+    # If main's ruleset requires Lint, Test and Image, rename them there too.
     name: Lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
