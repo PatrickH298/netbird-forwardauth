@@ -17,6 +17,8 @@ import (
 
 const testCapability = "example.com/cap/services"
 
+var discardLog = slog.New(slog.DiscardHandler)
+
 // fakeTailscaled serves the two LocalAPI calls on a socket, the way
 // tailscaled does: whois knows the devices in the map, by address.
 func fakeTailscaled(t *testing.T, devices map[string]string) (socket string) {
@@ -215,6 +217,7 @@ func TestLoadConfig(t *testing.T) {
 		listen:   ":8080",
 		socket:   "/var/run/tailscale/tailscaled.sock",
 		rules:    rules{capability: testCapability, domain: "example.com"},
+		cacheTTL: 5 * time.Second,
 		logLevel: slog.LevelDebug,
 	}
 	if cfg != want {
@@ -231,6 +234,8 @@ func TestLoadConfig(t *testing.T) {
 		{capability, "FORWARDAUTH_LISTEN=8080"},
 		{capability, "FORWARDAUTH_SOCKET=tailscaled.sock"},
 		{capability, "FORWARDAUTH_LOG_LEVEL=loud"},
+		{capability, "FORWARDAUTH_CACHE_TTL=5"},
+		{capability, "FORWARDAUTH_CACHE_TTL=-5s"},
 	} {
 		if _, err := loadConfig(environ); err == nil {
 			t.Errorf("%q: no error", environ)
@@ -284,7 +289,7 @@ func TestServe(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
-	go func() { stopped <- serve(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	go func() { stopped <- serve(ctx, cfg, discardLog) }()
 	for deadline := time.Now().Add(5 * time.Second); healthcheck() != 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("not healthy within 5 s")

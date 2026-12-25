@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"time"
 )
 
 const envPrefix = "FORWARDAUTH_"
@@ -13,6 +14,7 @@ type config struct {
 	listen   string
 	socket   string
 	rules    rules
+	cacheTTL time.Duration
 	logLevel slog.Level
 }
 
@@ -21,8 +23,9 @@ type config struct {
 // gets in.
 func loadConfig(environ []string) (config, error) {
 	cfg := config{
-		listen: ":8080",
-		socket: "/var/run/tailscale/tailscaled.sock",
+		listen:   ":8080",
+		socket:   "/var/run/tailscale/tailscaled.sock",
+		cacheTTL: 5 * time.Second,
 	}
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
@@ -51,6 +54,11 @@ func loadConfig(environ []string) (config, error) {
 			cfg.rules.domain = normalizeHostname(value)
 			if value != "" && !validHostname(cfg.rules.domain) {
 				err = fmt.Errorf("%q is not a domain name", value)
+			}
+		case "CACHE_TTL":
+			cfg.cacheTTL, err = time.ParseDuration(value)
+			if err == nil && cfg.cacheTTL < 0 {
+				err = fmt.Errorf("%q is negative", value)
 			}
 		case "LOG_LEVEL":
 			err = cfg.logLevel.UnmarshalText([]byte(value))

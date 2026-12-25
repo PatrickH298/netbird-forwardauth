@@ -13,8 +13,7 @@ each service only to the devices that your tailnet's own access rules allow.
 Nobody signs in a second time and there are no cookies or redirects, so apps
 on phones and televisions work as well as browsers. The rules stay in one
 place, the policy file of Tailscale or [Headscale](https://headscale.net), and
-a change there applies as soon as the host receives it: the helper keeps
-nothing.
+a change there applies within seconds.
 
 It decides who may open a service, not what they may do in it. Keep each
 service's own sign-in.
@@ -46,6 +45,12 @@ list of:
 
 A device that several rules match may open the hosts of all of them. Tagged
 devices work like people's.
+
+The helper remembers what a device may open for 5 seconds
+(`FORWARDAUTH_CACHE_TTL`), because one page makes many requests. So a device
+whose access is taken away keeps it that much longer after the host has the
+new policy. Traefik asks only when a request starts: a stream or WebSocket that
+is already open goes on.
 
 ## Setup
 
@@ -98,6 +103,7 @@ Environment variables. The helper does not start if one is wrong or unknown.
 |----------|---------|-|
 | `FORWARDAUTH_CAPABILITY` | none, required | the capability that holds the rules, such as `example.com/cap/services` |
 | `FORWARDAUTH_DOMAIN` | none | the domain that completes short names in `hosts` |
+| `FORWARDAUTH_CACHE_TTL` | `5s` | how long to remember what a device may open; `0s` asks for every request. Refusals of unknown addresses and errors are never remembered |
 | `FORWARDAUTH_SOCKET` | `/var/run/tailscale/tailscaled.sock` | the Tailscale daemon's socket |
 | `FORWARDAUTH_LISTEN` | `:8080` | the address to serve on |
 | `FORWARDAUTH_LOG_LEVEL` | `info` | `debug` also logs what it allows |
@@ -134,8 +140,8 @@ That opens nothing, but it is best on a network that only Traefik joins.
 
 | Tag | Tracks |
 |-----|--------|
-| `0.1.0` | that version |
-| `0.1` | the newest `0.1.x` |
+| `1.2.3` | that version |
+| `1.2` | the newest `1.2.x` |
 | `latest` | the newest version |
 
 [CI](.github/workflows/ci.yml) builds and publishes it on every merge to
@@ -170,7 +176,7 @@ go test -race ./...
 ```
 
 ```sh
-docker build -t tailscale-forwardauth:dev . && ci/e2e/test.sh tailscale-forwardauth:dev 0.1.0
+docker build -t tailscale-forwardauth:dev . && ci/e2e/test.sh tailscale-forwardauth:dev
 ```
 
 The second runs the image in a small real tailnet, with Headscale, Traefik and
