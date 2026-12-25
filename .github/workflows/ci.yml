@@ -64,7 +64,7 @@ jobs:
         run: yamllint --strict .
 
       - name: shellcheck
-        run: shellcheck ci/e2e/*.sh
+        run: shellcheck ci/e2e/*.sh ci/e2e/netbird/*.sh
 
       - name: actionlint
         run: actionlint
@@ -154,6 +154,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: ci/e2e/test.sh tailscale-forwardauth:ci "$VERSION"
+
+      - name: Test the image with NetBird
+        run: ci/e2e/netbird/test.sh tailscale-forwardauth:ci
 
       # Version 1.2.3 is published as 1.2.3, 1.2 and latest.
       #

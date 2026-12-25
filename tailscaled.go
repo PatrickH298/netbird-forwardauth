@@ -21,10 +21,11 @@ type tailscaled struct {
 	client *http.Client
 }
 
-// errUnknownDevice: no device in the tailnet has the address.
-var errUnknownDevice = errors.New("not the address of a device in the tailnet")
+// errUnknownDevice: no device in the network has the address.
+var errUnknownDevice = errors.New("not the address of a device in the network")
 
-// device is what tailscaled knows about the device behind an address.
+// device is what is known about the device behind an address, in the form
+// tailscaled answers with.
 type device struct {
 	Node struct {
 		Name string

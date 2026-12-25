@@ -43,7 +43,7 @@
     {
       "description": "What the image is tested with, in one pull request. Its Image check says whether the helper works with these releases, before Tailscale or Traefik is updated anywhere it runs",
       "matchFileNames": ["ci/e2e/**"],
-      "groupName": "tested Headscale, Tailscale and Traefik"
+      "groupName": "tested Headscale, Tailscale, NetBird and Traefik"
     },
     {
       "description": "CI-only tooling in one pull request",

@@ -1,0 +1,37 @@
+# For test.sh: a NetBird server, a device in its network, and the image under
+# test, which asks the server for its devices.
+name: tailscale-forwardauth-e2e-netbird
+
+services:
+  netbird:
+    image: netbirdio/netbird-server:0.85.1@sha256:8d678300c3fce70c627a86e44b3878bfc1ed491be21cc2cfb397aaae231fb6d8
+    environment:
+      NB_DISABLE_GEOLOCATION: "true" # it would download a database
+      NB_SETUP_PAT_ENABLED: "true" # the first account comes with a token
+    volumes:
+      - ./config.yaml:/etc/netbird/config.yaml:ro
+    tmpfs: ["/var/lib/netbird"]
+
+  device:
+    image: netbirdio/netbird:0.85.1@sha256:bcdc996fb0435aecc41f9cd25862424e899ede8842b9d71ea85b89e35796a74c
+    environment:
+      NB_MANAGEMENT_URL: http://netbird:80
+      NB_SETUP_KEY: ${SETUP_KEY:-}
+      NB_HOSTNAME: phone
+    devices: ["/dev/net/tun"]
+    cap_add: [NET_ADMIN]
+
+  forwardauth:
+    image: ${IMAGE:?}
+    # As compose.example.yaml runs it.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FORWARDAUTH_NETBIRD_URL: http://netbird
+      FORWARDAUTH_NETBIRD_TOKEN_FILE: /files/token
+      FORWARDAUTH_NETBIRD_RULES_FILE: /files/rules.json
+      FORWARDAUTH_DOMAIN: example.com
+      FORWARDAUTH_LOG_LEVEL: debug
+    volumes:
+      - ${FILES:?}:/files:ro

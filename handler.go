@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,14 +12,22 @@ import (
 )
 
 type handler struct {
-	rules     rules
-	whois     lookup
-	tailscale *tailscaled
-	log       *slog.Logger
+	rules   rules
+	whois   lookup
+	network network
+	log     *slog.Logger
 }
 
-func newHandler(cfg config, ts *tailscaled, log *slog.Logger) http.Handler {
-	h := &handler{rules: cfg.rules, whois: newCache(cfg.cacheTTL, ts.whois).whois, tailscale: ts, log: log}
+// network knows the devices and what each may open: tailscaled or netbird.
+type network interface {
+	// whois returns the device that has the address, or errUnknownDevice.
+	whois(context.Context, netip.Addr) (*device, error)
+	// ready returns an error unless whois can answer.
+	ready(context.Context) error
+}
+
+func newHandler(cfg config, n network, log *slog.Logger) http.Handler {
+	h := &handler{rules: cfg.rules, whois: newCache(cfg.cacheTTL, n.whois).whois, network: n, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", h.auth)
 	mux.HandleFunc("/healthz", h.health)
@@ -47,7 +56,7 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logge
 	switch {
 	case errors.Is(err, errUnknownDevice):
 		log.Info("refused: " + err.Error())
-		refuse(w, http.StatusForbidden, "This service is only open to devices connected through Tailscale.")
+		refuse(w, http.StatusForbidden, "This service is only open to devices connected to its private network.")
 		return
 	case err != nil:
 		log.Error("refused: could not look up the device", "error", err)
@@ -70,10 +79,9 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logge
 	}
 }
 
-// health is healthy while requests can be decided: tailscaled answers and is
-// connected.
+// health is healthy while requests can be decided.
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	if err := h.tailscale.ready(r.Context()); err != nil {
+	if err := h.network.ready(r.Context()); err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
