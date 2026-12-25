@@ -12,12 +12,13 @@ import (
 
 type handler struct {
 	rules     rules
+	whois     lookup
 	tailscale *tailscaled
 	log       *slog.Logger
 }
 
 func newHandler(cfg config, ts *tailscaled, log *slog.Logger) http.Handler {
-	h := &handler{rules: cfg.rules, tailscale: ts, log: log}
+	h := &handler{rules: cfg.rules, whois: newCache(cfg.cacheTTL, ts.whois).whois, tailscale: ts, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", h.auth)
 	mux.HandleFunc("/healthz", h.health)
@@ -42,7 +43,7 @@ func (h *handler) auth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logger, client netip.Addr, host string) {
-	device, err := h.tailscale.whois(r.Context(), client)
+	device, err := h.whois(r.Context(), client)
 	switch {
 	case errors.Is(err, errUnknownDevice):
 		log.Info("refused: " + err.Error())

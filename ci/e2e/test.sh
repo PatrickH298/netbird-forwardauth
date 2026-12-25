@@ -2,12 +2,12 @@
 # Runs the image in a real tailnet, behind a real Traefik (compose.yaml), and
 # visits services from devices that may and may not open them.
 #
-# Usage: test.sh IMAGE VERSION
+# Usage: test.sh IMAGE [VERSION], by default the version in version.go
 set -euo pipefail
 
 export IMAGE="$1"
-version="$2"
 cd "$(dirname "$0")"
+version="${2:-$(sed -nE 's/^const version = "(.*)"$/\1/p' ../../version.go)}"
 POLICY_DIR=$(mktemp -d)
 export POLICY_DIR
 chmod 0755 "$POLICY_DIR"
@@ -41,10 +41,11 @@ visit() {
   sed -nE 's#^ *HTTP/1\.1 ([0-9]{3}).*#\1#p' <<<"$out" | tail -1
 }
 
-# eventually WANT DEVICE HOST: like visit, until it is WANT or 10 s pass, as a
-# new device or a changed policy takes a moment to arrive.
+# eventually WANT DEVICE HOST: like visit, until it is WANT or 15 s pass, as a
+# new device or a changed policy takes a moment to arrive, and the helper
+# remembers the old one for 5 s.
 eventually() {
-  local want="$1" got="" until=$((SECONDS + 10)); shift
+  local want="$1" got="" until=$((SECONDS + 15)); shift
   while [ "$SECONDS" -lt "$until" ]; do
     got=$(visit "$@")
     if [ "$got" = "$want" ]; then break; fi

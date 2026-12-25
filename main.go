@@ -85,7 +85,7 @@ func serve(ctx context.Context, cfg config, log *slog.Logger) error {
 		IdleTimeout: 2 * time.Minute,
 	}
 	log.Info("serving", "version", version, "listen", listener.Addr().String(),
-		"capability", cfg.rules.capability, "domain", cfg.rules.domain, "socket", cfg.socket)
+		"capability", cfg.rules.capability, "domain", cfg.rules.domain, "socket", cfg.socket, "cache_ttl", cfg.cacheTTL)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
