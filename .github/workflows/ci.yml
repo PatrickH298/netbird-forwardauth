@@ -45,7 +45,7 @@ jobs:
   lint:
     # If main's ruleset requires Lint, Test and Image, rename them there too.
     name: Lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -76,7 +76,7 @@ jobs:
 
   test:
     name: Test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -112,7 +112,7 @@ jobs:
     # Runs, and fails, when one of them failed: GitHub counts a skipped
     # required check as passed.
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -218,7 +218,7 @@ jobs:
       needs.image.outputs.create_tag == 'true' &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: write # create the tag and release
