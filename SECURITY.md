@@ -1,7 +1,7 @@
 # Security policy
 
-This repository holds tailscale-forwardauth, which decides for Traefik whether
-a device in a tailnet may open a service, and its container image. A weakness
+This repository holds netbird-forwardauth, which decides for Traefik whether
+a device in a NetBird network may open a service, and its container image. A weakness
 in it can let a device open services its rules do not allow.
 
 ## Reporting a vulnerability
@@ -17,6 +17,6 @@ what a device can open that it should not.
 
 - In scope: the program, the image (`Dockerfile`), the examples and CI in this
   repository.
-- Out of scope: vulnerabilities in Tailscale, Headscale, Traefik or Go
+- Out of scope: vulnerabilities in NetBird, Traefik or Go
   themselves; report those to their projects. New Go releases arrive here
   through Renovate.

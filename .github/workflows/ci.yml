@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/patrickh298/tailscale-forwardauth
+  IMAGE: ghcr.io/patrickh298/netbird-forwardauth
   # Publish only from main (push, schedule, or a manual run on main). Pull
   # requests, forks' included, only build and test, and never log in.
   PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
@@ -148,12 +148,12 @@ jobs:
       # The native image, in the runner's Docker, so it can be tested before
       # anything is published.
       - name: Build the test image (amd64)
-        run: docker build --tag tailscale-forwardauth:ci .
+        run: docker build --tag netbird-forwardauth:ci .
 
-      - name: Test the image with Headscale, Tailscale and Traefik
+      - name: Test the image with NetBird and Traefik
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: ci/e2e/test.sh tailscale-forwardauth:ci "$VERSION"
+        run: ci/e2e/test.sh netbird-forwardauth:ci "$VERSION"
 
       # Version 1.2.3 is published as 1.2.3, 1.2 and latest.
       #
@@ -174,13 +174,13 @@ jobs:
           revision=$(git log -1 --format=%H -- "${inputs[@]}")
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$revision")
           export SOURCE_DATE_EPOCH
-          description="Traefik ForwardAuth from a tailnet's own access rules"
+          description="Traefik ForwardAuth by the groups of a NetBird network"
           args=(--platform "linux/amd64,linux/arm64" --provenance=false)
           for tag in "$VERSION" "${VERSION%.*}" latest; do
             args+=(--tag "$IMAGE:$tag")
           done
           for label in \
-            "title=tailscale-forwardauth" \
+            "title=netbird-forwardauth" \
             "description=$description" \
             "version=$VERSION" \
             "revision=$revision" \

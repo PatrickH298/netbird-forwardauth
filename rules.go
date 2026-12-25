@@ -5,59 +5,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 )
 
-// rules reads the app capability that says which hosts a device may open.
-type rules struct {
-	// capability is the capability's name in the policy.
-	capability string
-	// domain completes the short names in a grant: "tv" is tv.<domain>.
-	domain string
-}
-
-// grant is one value of the capability. The policy gives a device one for
-// each rule that matches it.
-type grant struct {
-	Hosts []string `json:"hosts"`
-}
+// rules holds the hosts that the members of each group may open, by the
+// group's name: full names, or anyHost.
+type rules map[string][]string
 
 // anyHost, as an entry of its own, allows every host.
 const anyHost = "*"
 
-// allow reports whether any of the device's grants names host, which must be
-// normalized. One grant it cannot read makes it fail as a whole, even if
-// another grant names the host: a misspelled rule must show, and what it was
-// meant to limit is unknown.
-func (r rules) allow(caps map[string][]json.RawMessage, host string) (bool, error) {
-	allowed := false
-	for i, value := range caps[r.capability] {
-		hosts, err := r.hosts(value)
-		if err != nil {
-			return false, fmt.Errorf("grant %d of %s: %w", i+1, r.capability, err)
-		}
-		if slices.Contains(hosts, anyHost) || slices.Contains(hosts, host) {
-			allowed = true
-		}
-	}
-	return allowed, nil
+// allow reports whether the rule of any of the groups names host, which must
+// be normalized.
+func (r rules) allow(groups []string, host string) bool {
+	return slices.ContainsFunc(groups, func(group string) bool {
+		return slices.Contains(r[group], anyHost) || slices.Contains(r[group], host)
+	})
 }
 
-// hosts returns a grant's hosts as full names, and "*" as it is.
-func (r rules) hosts(value json.RawMessage) ([]string, error) {
-	var g grant
-	decoder := json.NewDecoder(bytes.NewReader(value))
-	// A field this version does not know may be meant to narrow the grant.
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&g); err != nil {
+// loadRules reads the rules file. A mistake in it is an error, so that the
+// helper does not start with it: a misspelled rule must show.
+func loadRules(file, domain string) (rules, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
 		return nil, err
 	}
-	if g.Hosts == nil {
+	var groups map[string]json.RawMessage
+	if err := json.Unmarshal(content, &groups); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if len(groups) == 0 {
+		return nil, fmt.Errorf("%s names no group", file)
+	}
+	r := rules{}
+	for name, value := range groups {
+		if r[name], err = hosts(value, domain); err != nil {
+			return nil, fmt.Errorf("%s: group %q: %w", file, name, err)
+		}
+	}
+	return r, nil
+}
+
+// hosts returns a rule's hosts as full names, and "*" as it is. domain
+// completes the short ones: "tv" is tv.<domain>.
+func hosts(value json.RawMessage, domain string) ([]string, error) {
+	var rule struct {
+		Hosts []string `json:"hosts"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	// A field this version does not know may be meant to narrow the rule.
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rule); err != nil {
+		return nil, err
+	}
+	if rule.Hosts == nil {
 		return nil, errors.New(`"hosts" is missing`)
 	}
-	hosts := make([]string, 0, len(g.Hosts))
-	for _, entry := range g.Hosts {
+	hosts := make([]string, 0, len(rule.Hosts))
+	for _, entry := range rule.Hosts {
 		host := normalizeHostname(entry)
 		switch {
 		case entry == anyHost:
@@ -65,10 +72,10 @@ func (r rules) hosts(value json.RawMessage) ([]string, error) {
 		case !validHostname(host):
 			return nil, fmt.Errorf("%q is not a host name", entry)
 		case !strings.Contains(host, "."):
-			if r.domain == "" {
+			if domain == "" {
 				return nil, fmt.Errorf("%q is a short name, and %sDOMAIN is not set", entry, envPrefix)
 			}
-			host += "." + r.domain
+			host += "." + domain
 		}
 		hosts = append(hosts, host)
 	}

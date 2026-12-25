@@ -11,14 +11,13 @@ import (
 )
 
 type handler struct {
-	rules     rules
-	whois     lookup
-	tailscale *tailscaled
-	log       *slog.Logger
+	rules   rules
+	devices *netbird
+	log     *slog.Logger
 }
 
-func newHandler(cfg config, ts *tailscaled, log *slog.Logger) http.Handler {
-	h := &handler{rules: cfg.rules, whois: newCache(cfg.cacheTTL, ts.whois).whois, tailscale: ts, log: log}
+func newHandler(r rules, devices *netbird, log *slog.Logger) http.Handler {
+	h := &handler{rules: r, devices: devices, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", h.auth)
 	mux.HandleFunc("/healthz", h.health)
@@ -34,7 +33,7 @@ func (h *handler) auth(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		var host string
 		if host, err = requestedHost(r.Header); err == nil {
-			h.decide(w, r, log, client, host)
+			h.decide(w, log, client, host)
 			return
 		}
 	}
@@ -42,12 +41,12 @@ func (h *handler) auth(w http.ResponseWriter, r *http.Request) {
 	refuse(w, http.StatusBadRequest, "The access check got a request it could not read.")
 }
 
-func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logger, client netip.Addr, host string) {
-	device, err := h.whois(r.Context(), client)
+func (h *handler) decide(w http.ResponseWriter, log *slog.Logger, client netip.Addr, host string) {
+	device, err := h.devices.whois(client)
 	switch {
 	case errors.Is(err, errUnknownDevice):
 		log.Info("refused: " + err.Error())
-		refuse(w, http.StatusForbidden, "This service is only open to devices connected through Tailscale.")
+		refuse(w, http.StatusForbidden, "This service is only open to devices connected to its private network.")
 		return
 	case err != nil:
 		log.Error("refused: could not look up the device", "error", err)
@@ -55,25 +54,19 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, log *slog.Logge
 		return
 	}
 
-	log = log.With("device", device.Node.Name, "owner", device.owner())
-	allowed, err := h.rules.allow(device.CapMap, host)
-	switch {
-	case err != nil:
-		log.Error("refused: could not read the policy's rules for this device", "error", err)
-		refuse(w, http.StatusInternalServerError, "The access rules for this device have a mistake in them.")
-	case !allowed:
-		log.Info("refused: no rule allows this device to open this host")
+	log = log.With("device", device.name, "owner", device.owner)
+	if !h.rules.allow(device.groups, host) {
+		log.Info("refused: no rule allows this device to open this host", "groups", device.groups)
 		refuse(w, http.StatusForbidden, "This device is not allowed to open this service.")
-	default:
-		log.Debug("allowed")
-		w.WriteHeader(http.StatusOK)
+		return
 	}
+	log.Debug("allowed")
+	w.WriteHeader(http.StatusOK)
 }
 
-// health is healthy while requests can be decided: tailscaled answers and is
-// connected.
-func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	if err := h.tailscale.ready(r.Context()); err != nil {
+// health is healthy while requests can be decided.
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
+	if err := h.devices.ready(); err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}

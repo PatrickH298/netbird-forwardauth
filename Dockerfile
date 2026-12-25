@@ -5,18 +5,19 @@ WORKDIR /src
 COPY . .
 ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w" -o /out/tailscale-forwardauth .
+    go build -trimpath -ldflags "-s -w" -o /out/netbird-forwardauth .
 
-# Nothing but the program: it opens no TLS connections and needs no files.
+# The program, and the certificate authorities it checks the NetBird server's
+# certificate against.
 FROM scratch
-COPY --from=build /out/tailscale-forwardauth /tailscale-forwardauth
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/netbird-forwardauth /netbird-forwardauth
 
-# Any uid will do: the two calls it makes to tailscaled are open to every
-# local user. Not root, whom tailscaled would let change its settings.
+# Any uid will do that can read its two files.
 USER 65532:65532
 EXPOSE 8080
 
-# Healthy while tailscaled answers and is connected.
+# Healthy while it can tell which device a request comes from.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=1s --retries=3 \
-    CMD ["/tailscale-forwardauth", "healthcheck"]
-ENTRYPOINT ["/tailscale-forwardauth"]
+    CMD ["/netbird-forwardauth", "healthcheck"]
+ENTRYPOINT ["/netbird-forwardauth"]

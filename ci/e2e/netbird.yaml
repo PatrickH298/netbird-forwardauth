@@ -1,0 +1,14 @@
+server:
+  listenAddress: ":80"
+  exposedAddress: "http://netbird:80"
+  healthcheckAddress: ":9000"
+  dataDir: "/var/lib/netbird/"
+  authSecret: "for-this-test-only"
+  disableAnonymousMetrics: true
+  disableGeoliteUpdate: true
+  auth:
+    issuer: "http://netbird/oauth2"
+    dashboardRedirectURIs: ["http://netbird/nb-auth"]
+    cliRedirectURIs: ["http://localhost:53000/"]
+  store:
+    encryptionKey: "dGhpcyBrZXkgaXMgZm9yIHRoaXMgdGVzdCBvbmx5ISE="
