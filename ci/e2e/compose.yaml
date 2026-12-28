@@ -5,7 +5,7 @@
 name: netbird-forwardauth-e2e
 
 x-device: &device
-  image: netbirdio/netbird:0.85.2@sha256:51e03e12652d24976bdb6655fc5acb9434700d8db109a54d6cdd3c7d7ae217c2
+  image: netbirdio/netbird:0.86.0@sha256:7f81a50e7c72d5c5503316cf1515052519defda2a291794f52d3bc2b0bac32d7
   environment: &environment
     NB_MANAGEMENT_URL: http://netbird:80
     NB_DISABLE_DNS: "true" # keeps the container's own resolver, which Traefik needs
@@ -14,7 +14,7 @@ x-device: &device
 
 services:
   netbird:
-    image: netbirdio/netbird-server:0.85.2@sha256:b23f76820c34ca604f2c940096dacae626b0a5237d02ede671eac1789a6ab736
+    image: netbirdio/netbird-server:0.86.0@sha256:b79f759fa7043cd7e8397468299e68413a04b6f784096a290d35cc08e63bdb14
     environment:
       NB_DISABLE_GEOLOCATION: "true" # it would download a database
       NB_SETUP_PAT_ENABLED: "true" # the first account comes with a token
